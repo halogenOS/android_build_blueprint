@@ -397,6 +397,8 @@ type moduleGroup struct {
 
 	namespace Namespace
 
+	replacement *replacement
+
 	// A partial copy of moduleInfo at the end of defaults mutator.
 	// common across all variants.
 	coreModuleInfo moduleInfo
@@ -622,6 +624,8 @@ type moduleInfo struct {
 	pos               scanner.Position
 	propertyPos       map[string]scanner.Position
 	createdBy         *moduleInfo
+
+	loadHooksCreatedModules bool
 
 	variant variant
 
@@ -2284,6 +2288,14 @@ func (c *Context) addModule(module *moduleInfo) []error {
 	}
 	group.namespace = namespace
 
+	if r := group.replacement; r != nil {
+		if r.replaced == group {
+			return nil
+		}
+		c.moduleGroups = slices.DeleteFunc(c.moduleGroups, func(g *moduleGroup) bool {
+			return g == r.replaced
+		})
+	}
 	c.moduleGroups = append(c.moduleGroups, group)
 
 	return nil

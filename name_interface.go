@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"text/scanner"
 	"unicode"
 )
 
@@ -109,7 +110,9 @@ type SkippedModuleInfo struct {
 	reason   string
 }
 
-// a SimpleNameInterface just stores all modules in a map based on name
+// a SimpleNameInterface stores all modules in a map based on name. It accepts a second definition
+// of a name only when one of the two definitions replaces the other, and it records the
+// replacement on both groups, so Context.addModule leaves the replaced group out of the build.
 type SimpleNameInterface struct {
 	modules        map[string]ModuleGroup
 	skippedModules map[string][]SkippedModuleInfo
@@ -124,12 +127,18 @@ func NewSimpleNameInterface() *SimpleNameInterface {
 
 func (s *SimpleNameInterface) NewModule(ctx NamespaceContext, group ModuleGroup, module Module) (namespace Namespace, err []error) {
 	name := group.name
-	if group, present := s.modules[name]; present {
-		return nil, []error{
-			// seven characters at the start of the second line to align with the string "error: "
-			fmt.Errorf("module %q already defined\n"+
-				"       %s <-- previous definition here", name, group.modules.firstModule().pos),
+	if existing, present := s.modules[name]; present {
+		r := findReplacement(existing.moduleGroup, group.moduleGroup)
+		if r == nil {
+			return nil, []error{errorPointingAt(fmt.Sprintf("module %q already defined", name),
+				existing.modules.firstModule().pos, "previous definition here")}
 		}
+		if err := r.conflict(existing.moduleGroup); err != nil {
+			return nil, []error{err}
+		}
+		r.replacing.replacement, r.replaced.replacement = r, r
+		s.modules[name] = ModuleGroup{moduleGroup: r.replacing}
+		return nil, []error{}
 	}
 
 	if !IsValidModuleName(name) {
@@ -143,6 +152,13 @@ func (s *SimpleNameInterface) NewModule(ctx NamespaceContext, group ModuleGroup,
 	s.modules[name] = group
 
 	return nil, []error{}
+}
+
+// errorIndent aligns the second line of an error with the text after "error: ".
+const errorIndent = "       "
+
+func errorPointingAt(message string, pos scanner.Position, label string) error {
+	return fmt.Errorf("%s\n%s%s <-- %s", message, errorIndent, pos, label)
 }
 
 // Leters, Digits, Underscore, `+` (libc++), `.` are valid chars for module names.

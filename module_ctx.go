@@ -1368,6 +1368,7 @@ func (l *loadHookContext) createModule(factory ModuleFactory, typeName, moduleDi
 	module.propertyPos = l.module.propertyPos
 	module.createdBy = l.module
 	module.typeName = typeName
+	l.module.loadHooksCreatedModules = true
 
 	for _, p := range props {
 		err := proptools.AppendMatchingProperties(module.properties, p, nil)
