@@ -397,7 +397,8 @@ type moduleGroup struct {
 
 	namespace Namespace
 
-	replacement *replacement
+	// The definitions replaced by this group. A group created by another module replaces nothing.
+	replaces []ReplacedRef
 
 	// A partial copy of moduleInfo at the end of defaults mutator.
 	// common across all variants.
@@ -1614,6 +1615,12 @@ loop:
 		}
 	}
 
+	// Once every Blueprints file is parsed, every namespace is known. A reference into another
+	// namespace resolves as it does for a dependency.
+	if len(errs) == 0 {
+		errs = c.resolveReplacements()
+	}
+
 	sort.Strings(hookDeps)
 
 	deps = append(deps, hookDeps...)
@@ -2276,6 +2283,12 @@ func (c *Context) addModule(module *moduleInfo) []error {
 		modules: moduleList{module},
 	}
 	module.group = group
+	if r, ok := module.logicModule.(ReplacingModule); ok && module.createdBy == nil {
+		var err error
+		if group.replaces, err = r.ReplacedRefs(); err != nil {
+			return []error{&BlueprintError{Err: err, Pos: module.pos}}
+		}
+	}
 	namespace, errs := c.nameInterface.NewModule(
 		newNamespaceContext(module),
 		ModuleGroup{moduleGroup: group},
@@ -2288,14 +2301,6 @@ func (c *Context) addModule(module *moduleInfo) []error {
 	}
 	group.namespace = namespace
 
-	if r := group.replacement; r != nil {
-		if r.replaced == group {
-			return nil
-		}
-		c.moduleGroups = slices.DeleteFunc(c.moduleGroups, func(g *moduleGroup) bool {
-			return g == r.replaced
-		})
-	}
 	c.moduleGroups = append(c.moduleGroups, group)
 
 	return nil

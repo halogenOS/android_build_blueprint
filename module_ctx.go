@@ -359,6 +359,10 @@ type BaseModuleContext interface {
 	// passed to Context.SetNameInterface, or SimpleNameInterface if it was not called.
 	OtherModuleExists(name string) bool
 
+	// NameRefersToModule returns true if name, looked up in the namespace of this module, refers to
+	// this module, as it does for the name of a definition replaced by this module.
+	NameRefersToModule(name string) bool
+
 	// ModuleFromName returns (module, true) if a module exists by the given name and same context namespace,
 	// or (nil, false) if it does not exist. It panics if there is either more than one
 	// module of the given name, or if the given name refers to an alias instead of a module.
@@ -369,6 +373,9 @@ type BaseModuleContext interface {
 	// WARNING: This should _only_ be used within the context of bp2build, where variants and
 	// dependencies are not created.
 	ModuleFromName(name string) (Module, bool)
+
+	// ModuleFromNameIn is like ModuleFromName, but looks the name up as a module in namespace would.
+	ModuleFromNameIn(name string, namespace Namespace) (Module, bool)
 
 	// OtherModuleDependencyVariantExists returns true if a module with the
 	// specified name and variant exists. The variant must match the given
@@ -671,7 +678,11 @@ func (m *baseModuleContext) OtherModuleSubDir(logicModule ModuleOrProxy) string 
 }
 
 func (m *baseModuleContext) ModuleFromName(name string) (Module, bool) {
-	moduleGroup, exists := m.context.nameInterface.ModuleFromName(name, m.module.namespace())
+	return m.ModuleFromNameIn(name, m.module.namespace())
+}
+
+func (m *baseModuleContext) ModuleFromNameIn(name string, namespace Namespace) (Module, bool) {
+	moduleGroup, exists := m.context.nameInterface.ModuleFromName(name, namespace)
 	if exists {
 		if len(moduleGroup.modules) != 1 {
 			panic(fmt.Errorf("Expected exactly one module named %q, but got %d", name, len(moduleGroup.modules)))
@@ -690,6 +701,11 @@ func (m *baseModuleContext) ModuleFromName(name string) (Module, bool) {
 func (m *baseModuleContext) OtherModuleExists(name string) bool {
 	_, exists := m.context.nameInterface.ModuleFromName(name, m.module.namespace())
 	return exists
+}
+
+func (m *baseModuleContext) NameRefersToModule(name string) bool {
+	group, exists := m.context.nameInterface.ModuleFromName(name, m.module.namespace())
+	return exists && group.moduleGroup == m.module.group
 }
 
 func (m *baseModuleContext) OtherModuleDependencyVariantExists(variations []Variation, name string) bool {

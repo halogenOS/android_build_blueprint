@@ -16,6 +16,8 @@ package blueprint
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"text/scanner"
@@ -35,6 +37,11 @@ type ModuleGroup struct {
 
 func (h *ModuleGroup) String() string {
 	return h.moduleGroup.name
+}
+
+// Namespace returns the namespace that contains the group, as returned by NameInterface.NewModule.
+func (h *ModuleGroup) Namespace() Namespace {
+	return h.moduleGroup.namespace
 }
 
 // The Namespace interface is just a marker interface for usage by the NameInterface,
@@ -81,6 +88,18 @@ type NameInterface interface {
 
 	// returns a deterministic, unique, arbitrary string for the given name in the given namespace
 	UniqueName(ctx NamespaceContext, name string) (unique string)
+
+	// Returns the definitions registered as name in the namespace of the directory namespaceDir
+	// that an entry of replacing can refer to
+	ModulesForReplacement(replacing ModuleGroup, namespaceDir, name string) []ModuleGroup
+
+	// Removes replaced from the namespace that contains it and points name and the name of
+	// replaced, in that namespace, to replacing
+	Replace(replaced, replacing ModuleGroup, name string)
+
+	// Returns the definitions of each name registered more than once in a namespace, starting
+	// with the definition that the name refers to
+	Duplicates() [][]ModuleGroup
 }
 
 // A NamespaceContext stores the information given to a NameInterface to enable the NameInterface
@@ -110,34 +129,36 @@ type SkippedModuleInfo struct {
 	reason   string
 }
 
-// a SimpleNameInterface stores all modules in a map based on name. It accepts a second definition
-// of a name only when one of the two definitions replaces the other, and it records the
-// replacement on both groups, so Context.addModule leaves the replaced group out of the build.
+// a SimpleNameInterface stores all modules in a map based on name. While the Blueprints files are
+// parsed, it accepts a second definition of a name when one of the two lists replacements.
+// Context.resolveReplacements removes the replaced one.
 type SimpleNameInterface struct {
-	modules        map[string]ModuleGroup
+	modules map[string]ModuleGroup
+	// Definitions accepted under a name in modules because one of the two lists replacements.
+	duplicates map[string][]ModuleGroup
+	// Names of replaced definitions, pointing to the replacing module, which may sit in another
+	// namespace. AllModules does not list them. Each module therefore appears once.
+	replacedNames  map[string]ModuleGroup
 	skippedModules map[string][]SkippedModuleInfo
 }
 
 func NewSimpleNameInterface() *SimpleNameInterface {
 	return &SimpleNameInterface{
 		modules:        make(map[string]ModuleGroup),
+		duplicates:     make(map[string][]ModuleGroup),
+		replacedNames:  make(map[string]ModuleGroup),
 		skippedModules: make(map[string][]SkippedModuleInfo),
 	}
 }
 
 func (s *SimpleNameInterface) NewModule(ctx NamespaceContext, group ModuleGroup, module Module) (namespace Namespace, err []error) {
 	name := group.name
-	if existing, present := s.modules[name]; present {
-		r := findReplacement(existing.moduleGroup, group.moduleGroup)
-		if r == nil {
+	if existing, present := s.ModuleFromName(name, nil); present {
+		if !mayReplace(existing.moduleGroup, group.moduleGroup) {
 			return nil, []error{errorPointingAt(fmt.Sprintf("module %q already defined", name),
 				existing.modules.firstModule().pos, "previous definition here")}
 		}
-		if err := r.conflict(existing.moduleGroup); err != nil {
-			return nil, []error{err}
-		}
-		r.replacing.replacement, r.replaced.replacement = r, r
-		s.modules[name] = ModuleGroup{moduleGroup: r.replacing}
+		s.duplicates[name] = append(s.duplicates[name], group)
 		return nil, []error{}
 	}
 
@@ -194,6 +215,9 @@ func (s *SimpleNameInterface) NewSkippedModule(ctx NamespaceContext, name string
 
 func (s *SimpleNameInterface) ModuleFromName(moduleName string, namespace Namespace) (group ModuleGroup, found bool) {
 	group, found = s.modules[moduleName]
+	if !found {
+		group, found = s.replacedNames[moduleName]
+	}
 	return group, found
 }
 
@@ -203,8 +227,8 @@ func (s *SimpleNameInterface) SkippedModuleFromName(moduleName string, namespace
 }
 
 func (s *SimpleNameInterface) Rename(oldName string, newName string, namespace Namespace) (errs []error) {
-	existingGroup, exists := s.modules[newName]
-	if exists {
+	existingGroup, exists := s.ModuleFromName(newName, namespace)
+	if exists && existingGroup != s.modules[oldName] {
 		return []error{
 			// seven characters at the start of the second line to align with the string "error: "
 			fmt.Errorf("renaming module %q to %q conflicts with existing module\n"+
@@ -221,6 +245,51 @@ func (s *SimpleNameInterface) Rename(oldName string, newName string, namespace N
 	delete(s.modules, group.name)
 	group.name = newName
 	return nil
+}
+
+// ModulesForReplacement returns every definition registered as name. A SimpleNameInterface has
+// one namespace, which contains every definition that an entry of replacing can refer to. The
+// directory namespaceDir selects nothing.
+func (s *SimpleNameInterface) ModulesForReplacement(replacing ModuleGroup, namespaceDir, name string) []ModuleGroup {
+	var definitions []ModuleGroup
+	if group, found := s.modules[name]; found {
+		definitions = append(definitions, group)
+	}
+	return append(definitions, s.duplicates[name]...)
+}
+
+// Replace removes replaced and points name and the name of replaced to replacing. A name that
+// is still registered for another definition is not repointed. The other definitions registered
+// under the name of replaced are duplicates of replacing afterwards.
+func (s *SimpleNameInterface) Replace(replaced, replacing ModuleGroup, name string) {
+	definitions := s.ModulesForReplacement(replacing, "", replaced.name)
+	delete(s.modules, replaced.name)
+	delete(s.duplicates, replaced.name)
+	if slices.Contains(definitions, replacing) {
+		s.modules[replaced.name] = replacing
+	}
+	others := slices.DeleteFunc(definitions, func(g ModuleGroup) bool {
+		return g == replaced || g == replacing
+	})
+	if len(others) > 0 {
+		s.duplicates[replaced.name] = others
+	}
+	for _, n := range []string{name, replaced.name} {
+		if _, defined := s.modules[n]; !defined {
+			s.replacedNames[n] = replacing
+		}
+	}
+}
+
+// Duplicates returns the definitions of each name registered more than once, starting with the
+// definition that the name refers to.
+func (s *SimpleNameInterface) Duplicates() [][]ModuleGroup {
+	var duplicates [][]ModuleGroup
+	for _, name := range slices.Sorted(maps.Keys(s.duplicates)) {
+		group, _ := s.ModuleFromName(name, nil)
+		duplicates = append(duplicates, append([]ModuleGroup{group}, s.duplicates[name]...))
+	}
+	return duplicates
 }
 
 func (s *SimpleNameInterface) AllModules() []ModuleGroup {
