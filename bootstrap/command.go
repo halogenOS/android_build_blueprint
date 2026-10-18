@@ -41,6 +41,10 @@ type Args struct {
 	Memprofile string
 	TraceFile  string
 
+	// MemoryLimit is the soft limit of the Go runtime in bytes, unless
+	// GOMEMLIMIT sets one. Zero leaves the heap without a limit.
+	MemoryLimit int64
+
 	// Debug data json file
 	ModuleDebugFile         string
 	IncrementalBuildActions bool
@@ -72,6 +76,8 @@ func RunBlueprint(args Args, stopBefore StopBefore, ctx *blueprint.Context, conf
 
 	if args.NoGC {
 		debug.SetGCPercent(-1)
+	} else if args.MemoryLimit > 0 && os.Getenv("GOMEMLIMIT") == "" {
+		debug.SetMemoryLimit(args.MemoryLimit)
 	}
 
 	if args.Cpuprofile != "" {

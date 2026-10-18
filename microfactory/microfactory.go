@@ -50,7 +50,6 @@ import (
 	"go/build"
 	"go/parser"
 	"go/token"
-	"io"
 	"io/ioutil"
 	"os"
 	"os/exec"
@@ -164,6 +163,7 @@ type GoPackage struct {
 	directDeps []*GoPackage // specified directly by the module
 	allDeps    []*GoPackage // direct dependencies and transitive dependencies
 	files      []string
+	sources    map[string][]byte // contents by path, read once for the imports and the hash
 
 	// Outputs
 	pkgDir     string
@@ -277,39 +277,31 @@ func parseBuildComment(comment string) (matches, ok bool) {
 // all locally defined packages so that the same dependency of two different
 // packages is only resolved once.
 func (p *GoPackage) findDeps(config *Config, path string, allPackages *linkedDepSet) error {
-	// If this ever becomes too slow, we can look at reading the files once instead of twice
-	// But that just complicates things today, and we're already really fast.
-	foundPkgs, err := parser.ParseDir(token.NewFileSet(), path, func(fi os.FileInfo) bool {
-		name := fi.Name()
-		if fi.IsDir() || strings.HasSuffix(name, "_test.go") || name[0] == '.' || name[0] == '_' {
-			return false
-		}
-		if runtime.GOOS != "darwin" && strings.HasSuffix(name, "_darwin.go") {
-			return false
-		}
-		if runtime.GOOS != "linux" && strings.HasSuffix(name, "_linux.go") {
-			return false
-		}
-		return true
-	}, parser.ImportsOnly|parser.ParseComments)
+	sources, err := readPackageFiles(path)
 	if err != nil {
 		return fmt.Errorf("Error parsing directory %q: %v", path, err)
 	}
 
-	var foundPkg *ast.Package
-	// foundPkgs is a map[string]*ast.Package, but we only want one package
-	if len(foundPkgs) != 1 {
-		return fmt.Errorf("Expected one package in %q, got %d", path, len(foundPkgs))
+	fset := token.NewFileSet()
+	packageNames := make(map[string]bool)
+	astFiles := make(map[string]*ast.File, len(sources))
+	for filename, src := range sources {
+		astFile, err := parser.ParseFile(fset, filename, src, parser.ImportsOnly|parser.ParseComments)
+		if err != nil {
+			return fmt.Errorf("Error parsing directory %q: %v", path, err)
+		}
+		packageNames[astFile.Name.Name] = true
+		astFiles[filename] = astFile
 	}
-	// Extract the first (and only) entry from the map.
-	for _, pkg := range foundPkgs {
-		foundPkg = pkg
+	if len(packageNames) != 1 {
+		return fmt.Errorf("Expected one package in %q, got %d", path, len(packageNames))
 	}
+	p.sources = sources
 
 	var deps []string
 	localDeps := make(map[string]bool)
 
-	for filename, astFile := range foundPkg.Files {
+	for filename, astFile := range astFiles {
 		ignore := false
 		if ignoreFileByName(filename) {
 			continue
@@ -380,6 +372,57 @@ func (p *GoPackage) findDeps(config *Config, path string, allPackages *linkedDep
 	}
 
 	return nil
+}
+
+// readPackageFiles reads the Go files in dir that belong to the package, all
+// at the same time, and returns their contents by path.
+func readPackageFiles(dir string) (map[string][]byte, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, entry := range entries {
+		if !entry.IsDir() && isPackageFile(entry.Name()) {
+			names = append(names, filepath.Join(dir, entry.Name()))
+		}
+	}
+
+	contents := make([][]byte, len(names))
+	errs := make([]error, len(names))
+	var wg sync.WaitGroup
+	for i, name := range names {
+		wg.Add(1)
+		go func(i int, name string) {
+			defer wg.Done()
+			contents[i], errs[i] = os.ReadFile(name)
+		}(i, name)
+	}
+	wg.Wait()
+
+	sources := make(map[string][]byte, len(names))
+	for i, name := range names {
+		if errs[i] != nil {
+			return nil, errs[i]
+		}
+		sources[name] = contents[i]
+	}
+	return sources, nil
+}
+
+// isPackageFile reports whether a file named name in a package directory is
+// one of the Go files of the package on this OS, leaving out tests.
+func isPackageFile(name string) bool {
+	if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") || name[0] == '.' || name[0] == '_' {
+		return false
+	}
+	if runtime.GOOS != "darwin" && strings.HasSuffix(name, "_darwin.go") {
+		return false
+	}
+	if runtime.GOOS != "linux" && strings.HasSuffix(name, "_linux.go") {
+		return false
+	}
+	return true
 }
 
 func ignoreFileByName(filename string) bool {
@@ -512,23 +555,7 @@ func (p *GoPackage) Compile(config *Config, outDir string) error {
 	for _, filename := range p.files {
 		cmd.Args = append(cmd.Args, filename)
 		fmt.Fprintln(hash, filename)
-
-		// Hash the contents of the input files
-		f, err := os.Open(filename)
-		if err != nil {
-			f.Close()
-			err = fmt.Errorf("%s: %v", filename, err)
-			p.failed = err
-			return err
-		}
-		_, err = io.Copy(hash, f)
-		if err != nil {
-			f.Close()
-			err = fmt.Errorf("%s: %v", filename, err)
-			p.failed = err
-			return err
-		}
-		f.Close()
+		hash.Write(p.sources[filename])
 	}
 	p.hashResult = hash.Sum(nil)
 
