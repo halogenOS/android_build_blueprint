@@ -17,8 +17,10 @@ package pathtools
 import (
 	"bufio"
 	"bytes"
+	"os"
 	"reflect"
 	"slices"
+	"sync"
 	"testing"
 )
 
@@ -65,5 +67,64 @@ func TestEncodeDecodeGlobCache(t *testing.T) {
 
 	if !reflect.DeepEqual(globs, decodedGlobs) {
 		t.Errorf("expected globs %#v, got %#v", globs, decodedGlobs)
+	}
+}
+
+// cachedGlobs are globs written by an earlier run over the files of
+// cachedGlobsFs: the directory of the last one is gone.
+var cachedGlobs = []GlobResult{
+	{Pattern: "a/*.go", Deps: []string{"a"}, Matches: []string{"a/a.go"}},
+	{Pattern: "a/*/*.go", Deps: []string{"a", "a/b"}, Matches: []string{"a/b/b.go"}},
+	{Pattern: "*/*.go", Deps: []string{"a", "a/b", "c"}, Matches: []string{"a/a.go", "c/c.go"}},
+	{Pattern: "d/*.go", Deps: []string{"d"}},
+}
+
+func cachedGlobsFs() FileSystem {
+	return MockFs(map[string][]byte{"a/a.go": nil, "a/b/b.go": nil, "c/c.go": nil})
+}
+
+func restoreCachedGlobs(t *testing.T, fs FileSystem) []string {
+	t.Helper()
+	buf := &bytes.Buffer{}
+	if err := WriteGlobFile(buf, cachedGlobs); err != nil {
+		t.Fatal(err)
+	}
+	restored, _, err := RestoreGlobsFromCache(fs, buf, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	patterns := make([]string, 0, len(restored))
+	for _, glob := range restored {
+		patterns = append(patterns, glob.Pattern)
+	}
+	slices.Sort(patterns)
+	return patterns
+}
+
+func TestRestoreGlobsFromCacheRestoresEveryUnchangedGlob(t *testing.T) {
+	if got, want := restoreCachedGlobs(t, cachedGlobsFs()), []string{"*/*.go", "a/*.go", "a/*/*.go"}; !slices.Equal(got, want) {
+		t.Errorf("restored %q, want %q", got, want)
+	}
+}
+
+// statCounter is a file system that counts the stats of each path.
+type statCounter struct {
+	FileSystem
+	mutex sync.Mutex
+	stats map[string]int
+}
+
+func (c *statCounter) Stat(name string) (os.FileInfo, error) {
+	c.mutex.Lock()
+	c.stats[name]++
+	c.mutex.Unlock()
+	return c.FileSystem.Stat(name)
+}
+
+func TestRestoreGlobsFromCacheStatsEachDirectoryOnce(t *testing.T) {
+	fs := &statCounter{FileSystem: cachedGlobsFs(), stats: make(map[string]int)}
+	restoreCachedGlobs(t, fs)
+	if want := map[string]int{"a": 1, "a/b": 1, "c": 1, "d": 1}; !reflect.DeepEqual(fs.stats, want) {
+		t.Errorf("stats %v, want %v", fs.stats, want)
 	}
 }

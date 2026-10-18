@@ -117,11 +117,11 @@ func RunBlueprint(args Args, stopBefore StopBefore, ctx *blueprint.Context, conf
 		RegisterGoModuleTypes(ctx)
 	}
 
-	if ctx.GetIncrementalAnalysis() {
-		err := ctx.RestoreGlobsFromCache(blueprint.JoinPath(ctx.SrcDir(), args.OutFile))
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "failed to restore globs from cache, continuing: %s", err)
-		}
+	// A glob result is reused when none of its directories changed since the
+	// last run, the same check that decides whether this run happens at all,
+	// so it applies whether or not the module analysis is incremental.
+	if err := ctx.RestoreGlobsFromCache(blueprint.JoinPath(ctx.SrcDir(), args.OutFile)); err != nil {
+		fmt.Fprintf(os.Stderr, "failed to restore globs from cache, continuing: %s", err)
 	}
 
 	ctx.BeginEvent("parse_bp")

@@ -5,6 +5,7 @@ bootstrap_go_package {
         "blueprint-deptools",
     ],
     srcs: [
+        "dir_walk.go",
         "fs.go",
         "glob.go",
         "glob_cache.go",

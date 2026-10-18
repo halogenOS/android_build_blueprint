@@ -132,6 +132,9 @@ type FileSystem interface {
 	// ReadDirNames returns a list of everything in a directory.
 	ReadDirNames(name string) ([]string, error)
 
+	// readDir returns every entry of a directory in name order, with the type of each entry.
+	readDir(name string) ([]fs.DirEntry, error)
+
 	// Readlink returns the destination of the named symbolic link.
 	Readlink(name string) (string, error)
 }
@@ -311,6 +314,12 @@ func (fs *osFs) ReadDirNames(name string) ([]string, error) {
 
 	sort.Strings(contents)
 	return contents, nil
+}
+
+func (fs *osFs) readDir(name string) ([]fs.DirEntry, error) {
+	fs.acquire()
+	defer fs.release()
+	return os.ReadDir(fs.toAbs(name))
 }
 
 func (fs *osFs) Readlink(name string) (string, error) {
@@ -637,8 +646,22 @@ func (m *mockFs) Stat(name string) (os.FileInfo, error) {
 }
 
 func (m *mockFs) ReadDirNames(name string) ([]string, error) {
-	name = filepath.Clean(name)
-	name = m.followSymlinks(name)
+	entries, err := m.readDir(name)
+	if err != nil {
+		return nil, err
+	}
+
+	var ret []string
+	for _, entry := range entries {
+		if entry.Name()[0] != '.' {
+			ret = append(ret, entry.Name())
+		}
+	}
+	return ret, nil
+}
+
+func (m *mockFs) readDir(name string) ([]fs.DirEntry, error) {
+	name = m.followSymlinks(filepath.Clean(name))
 
 	exists, isDir, err := m.Exists(name)
 	if err != nil {
@@ -651,14 +674,17 @@ func (m *mockFs) ReadDirNames(name string) ([]string, error) {
 		return nil, os.NewSyscallError("readdir", syscall.ENOTDIR)
 	}
 
-	var ret []string
+	var entries []fs.DirEntry
 	for _, f := range m.all {
-		dir, file := quickSplit(f)
-		if dir == name && len(file) > 0 && file[0] != '.' {
-			ret = append(ret, file)
+		if dir, file := quickSplit(f); dir == name && file != "" {
+			info, err := m.Lstat(f)
+			if err != nil {
+				return nil, err
+			}
+			entries = append(entries, fs.FileInfoToDirEntry(info))
 		}
 	}
-	return ret, nil
+	return entries, nil
 }
 
 func (m *mockFs) ListDirsRecursive(name string, follow ShouldFollowSymlinks) ([]string, error) {
@@ -686,81 +712,5 @@ func (m *mockFs) Readlink(name string) (string, error) {
 }
 
 func listDirsRecursive(fs FileSystem, name string, follow ShouldFollowSymlinks) ([]string, error) {
-	name = filepath.Clean(name)
-
-	isDir, err := fs.IsDir(name)
-	if err != nil {
-		return nil, err
-	}
-
-	if !isDir {
-		return nil, nil
-	}
-
-	dirs := []string{name}
-
-	subDirs, err := listDirsRecursiveRelative(fs, name, follow, 0)
-	if err != nil {
-		return nil, err
-	}
-
-	for _, d := range subDirs {
-		dirs = append(dirs, filepath.Join(name, d))
-	}
-
-	return dirs, nil
-}
-
-func listDirsRecursiveRelative(fs FileSystem, name string, follow ShouldFollowSymlinks, depth int) ([]string, error) {
-	depth++
-	if depth > 255 {
-		return nil, fmt.Errorf("too many symlinks")
-	}
-	contents, err := fs.ReadDirNames(name)
-	if err != nil {
-		return nil, err
-	}
-
-	var dirs []string
-	for _, f := range contents {
-		if f[0] == '.' {
-			continue
-		}
-		f = filepath.Join(name, f)
-		var info os.FileInfo
-		if follow == DontFollowSymlinks {
-			info, err = fs.Lstat(f)
-			if err != nil {
-				continue
-			}
-			if info.Mode()&os.ModeSymlink != 0 {
-				continue
-			}
-		} else {
-			info, err = fs.Stat(f)
-			if err != nil {
-				continue
-			}
-		}
-		if info.IsDir() {
-			dirs = append(dirs, f)
-			subDirs, err := listDirsRecursiveRelative(fs, f, follow, depth)
-			if err != nil {
-				return nil, err
-			}
-			for _, s := range subDirs {
-				dirs = append(dirs, filepath.Join(f, s))
-			}
-		}
-	}
-
-	for i, d := range dirs {
-		rel, err := filepath.Rel(name, d)
-		if err != nil {
-			return nil, err
-		}
-		dirs[i] = rel
-	}
-
-	return dirs, nil
+	return newDirWalk(fs, follow).dirsBelow(name)
 }

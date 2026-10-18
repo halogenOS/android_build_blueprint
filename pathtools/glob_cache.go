@@ -234,38 +234,61 @@ func WriteGlobFile(w io.Writer, globs []GlobResult) (err error) {
 	return encoder.encode(globs)
 }
 
-// checkIfGlobDepsChanged returns true if any of the Deps of the cachedGlob have a timestamp newer than
+// depDates checks the dependencies of cached globs against the time of the
+// last glob check. Globs share most of their directories, so each path is
+// asked about once and its answer serves every glob that depends on it.
+type depDates struct {
+	fs              FileSystem
+	globsTimeMicros int64
+	answers         sync.Map // path -> func() (changed bool, err error)
+}
+
+func newDepDates(fs FileSystem, globsTimeMicros int64) *depDates {
+	return &depDates{fs: fs, globsTimeMicros: globsTimeMicros}
+}
+
+// globChanged returns true if any of the Deps of the cachedGlob have a timestamp newer than
 // globsTimeMicros, do not exist, or have a parent that is not a directory.
-func checkIfGlobDepsChanged(fs FileSystem, cachedGlob GlobResult, globsTimeMicros int64) (bool, error) {
+func (d *depDates) globChanged(cachedGlob GlobResult) (bool, error) {
 	for _, dep := range cachedGlob.Deps {
-		info, err := fs.Stat(dep)
-		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
-			return true, nil
-		} else if err != nil {
+		if changed, err := d.depChanged(dep); changed || err != nil {
 			return true, err
-		}
-		if info.ModTime().UnixMicro() > globsTimeMicros {
-			return true, nil
 		}
 	}
 	return false, nil
+}
+
+func (d *depDates) depChanged(dep string) (bool, error) {
+	answer, found := d.answers.Load(dep)
+	if !found {
+		answer, _ = d.answers.LoadOrStore(dep, sync.OnceValues(func() (bool, error) {
+			info, err := d.fs.Stat(dep)
+			if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+				return true, nil
+			} else if err != nil {
+				return true, err
+			}
+			return info.ModTime().UnixMicro() > d.globsTimeMicros, nil
+		}))
+	}
+	return answer.(func() (bool, error))()
 }
 
 // checkIfGlobChanged checks if a glob result has changed from the cached value, first by checking
 // the previously recursed directories against a global timestamp to see if they have changed, then
 // by rerunning the glob if necessary.  Returns true and a helpful error message if the glob has
 // changed or an error occurred, or false if the glob has not changed.
-func checkIfGlobChanged(fs FileSystem, cachedGlob GlobResult, globsTimeMicros int64) (bool, error) {
+func checkIfGlobChanged(dates *depDates, cachedGlob GlobResult) (bool, error) {
 	// First, check if any of the deps are newer than the last time globs were checked.
 	// If not, we don't need to rerun the glob.
-	if hasNewDep, err := checkIfGlobDepsChanged(fs, cachedGlob, globsTimeMicros); err != nil {
+	if hasNewDep, err := dates.globChanged(cachedGlob); err != nil {
 		return true, err
 	} else if !hasNewDep {
 		return false, nil
 	}
 
 	// Then rerun the glob and check if we got the same result as before.
-	result, err := glob(fs, cachedGlob.Pattern, cachedGlob.Excludes, FollowSymlinks)
+	result, err := glob(dates.fs, cachedGlob.Pattern, cachedGlob.Excludes, FollowSymlinks)
 	if err != nil {
 		return true, err
 	} else {
@@ -301,6 +324,7 @@ func CheckForChangedGlobs(fs FileSystem, r io.Reader, globsTimeMicros int64) (bo
 		return true, fmt.Errorf("failed to create glob file decoder: %w", err)
 	}
 
+	dates := newDepDates(fs, globsTimeMicros)
 	globsChan := make(chan GlobResult)
 	wg := sync.WaitGroup{}
 
@@ -317,7 +341,7 @@ func CheckForChangedGlobs(fs FileSystem, r io.Reader, globsTimeMicros int64) (bo
 				if hasChangedGlobs {
 					continue
 				}
-				changed, err := checkIfGlobChanged(fs, cachedGlob, globsTimeMicros)
+				changed, err := checkIfGlobChanged(dates, cachedGlob)
 				if err != nil {
 					errFromCheckGlobMutex.Lock()
 					errFromCheckGlob = err
@@ -366,11 +390,12 @@ func RestoreGlobsFromCache(fs FileSystem, r io.Reader, globsTimeMicros int64) ([
 		return nil, metrics, fmt.Errorf("failed to create glob file decoder: %w", err)
 	}
 
+	dates := newDepDates(fs, globsTimeMicros)
 	cachedGlobsChan := make(chan GlobResult)
-	restoredGlobsChan := make(chan GlobResult)
-	errChan := make(chan error)
 
+	var restoredGlobs []GlobResult
 	var errFromCheckGlob error
+	var resultsMutex sync.Mutex
 
 	wg := sync.WaitGroup{}
 
@@ -378,33 +403,20 @@ func RestoreGlobsFromCache(fs FileSystem, r io.Reader, globsTimeMicros int64) ([
 		wg.Add(1)
 		go func() {
 			for cachedGlob := range cachedGlobsChan {
-				changed, err := checkIfGlobDepsChanged(fs, cachedGlob, globsTimeMicros)
+				changed, err := dates.globChanged(cachedGlob)
+				resultsMutex.Lock()
 				if err != nil {
-					errChan <- err
+					if errFromCheckGlob == nil {
+						errFromCheckGlob = err
+					}
 				} else if !changed {
-					restoredGlobsChan <- cachedGlob
+					restoredGlobs = append(restoredGlobs, cachedGlob)
 				}
+				resultsMutex.Unlock()
 			}
 			wg.Done()
 		}()
 	}
-
-	var restoredGlobs []GlobResult
-	doneCh := make(chan bool)
-	go func() {
-		for {
-			select {
-			case err := <-errChan:
-				if errFromCheckGlob == nil {
-					errFromCheckGlob = err
-				}
-			case restoredGlob := <-restoredGlobsChan:
-				restoredGlobs = append(restoredGlobs, restoredGlob)
-			case <-doneCh:
-				return
-			}
-		}
-	}()
 
 	globsFileIter, errFromDecoder := globsFileDecoder.iter()
 	for globs := range globsFileIter {
@@ -414,7 +426,6 @@ func RestoreGlobsFromCache(fs FileSystem, r io.Reader, globsTimeMicros int64) ([
 	close(cachedGlobsChan)
 
 	wg.Wait()
-	close(doneCh)
 
 	if errFromCheckGlob != nil {
 		return nil, metrics, errFromCheckGlob

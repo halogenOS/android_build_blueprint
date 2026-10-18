@@ -67,7 +67,8 @@ func glob(fs FileSystem, pattern string, excludes []string,
 		return GlobResult{}, GlobLastRecursiveErr
 	}
 
-	matches, deps, err := recurseGlob(fs, pattern, false, follow)
+	walk := newDirWalk(fs, follow)
+	matches, deps, err := walk.recurseGlob(pattern, false)
 
 	if err != nil {
 		return GlobResult{}, err
@@ -92,21 +93,11 @@ func glob(fs FileSystem, pattern string, excludes []string,
 	}
 
 	for i, match := range matches {
-		var info os.FileInfo
-		if follow == DontFollowSymlinks {
-			info, err = fs.Lstat(match)
-		} else {
-			info, err = fs.Stat(match)
-			if err != nil && os.IsNotExist(err) {
-				// ErrNotExist from Stat may be due to a dangling symlink, retry with lstat.
-				info, err = fs.Lstat(match)
-			}
-		}
+		isDir, err := walk.matchIsDir(match)
 		if err != nil {
 			return GlobResult{}, err
 		}
-
-		if info.IsDir() {
+		if isDir {
 			matches[i] = match + "/"
 		}
 	}
@@ -121,14 +112,13 @@ func glob(fs FileSystem, pattern string, excludes []string,
 
 // recurseGlob is a recursive helper function to handle globbing each level of the pattern individually,
 // allowing searched directories to be tracked.  Also handles the recursive glob pattern, **.
-func recurseGlob(fs FileSystem, pattern string, hasRecursive bool,
-	follow ShouldFollowSymlinks) (matches, dirs []string, err error) {
+func (w *dirWalk) recurseGlob(pattern string, hasRecursive bool) (matches, dirs []string, err error) {
 
 	if !isWild(pattern) {
 		// If there are no wilds in the pattern, check whether the file exists or not.
 		// Uses filepath.Glob instead of manually statting to get consistent results.
 		pattern = filepath.Clean(pattern)
-		matches, err = fs.glob(pattern)
+		matches, err = w.fsys.glob(pattern)
 		if err != nil {
 			return matches, dirs, err
 		}
@@ -139,7 +129,7 @@ func recurseGlob(fs FileSystem, pattern string, hasRecursive bool,
 			var matchDirs []string
 			for len(matchDirs) == 0 {
 				pattern = filepath.Dir(pattern)
-				matchDirs, err = fs.glob(pattern)
+				matchDirs, err = w.fsys.glob(pattern)
 				if err != nil {
 					return matches, dirs, err
 				}
@@ -160,15 +150,15 @@ func recurseGlob(fs FileSystem, pattern string, hasRecursive bool,
 		return matches, dirs, GlobInvalidRecursiveErr
 	}
 
-	dirMatches, dirs, err := recurseGlob(fs, dir, hasRecursive, follow)
+	dirMatches, dirs, err := w.recurseGlob(dir, hasRecursive)
 	if err != nil {
 		return nil, nil, err
 	}
 
 	for _, m := range dirMatches {
-		isDir, err := fs.IsDir(m)
+		isDir, err := w.isDir(m)
 		if os.IsNotExist(err) {
-			if isSymlink, _ := fs.IsSymlink(m); isSymlink {
+			if isSymlink, _ := w.fsys.IsSymlink(m); isSymlink {
 				return nil, nil, fmt.Errorf("dangling symlink: %s", m)
 			}
 		}
@@ -178,14 +168,14 @@ func recurseGlob(fs FileSystem, pattern string, hasRecursive bool,
 
 		if isDir {
 			if file == "**" {
-				recurseDirs, err := fs.ListDirsRecursive(m, follow)
+				recurseDirs, err := w.dirsBelow(m)
 				if err != nil {
 					return nil, nil, err
 				}
 				matches = append(matches, recurseDirs...)
 			} else {
 				dirs = append(dirs, m)
-				newMatches, err := fs.glob(filepath.Join(MatchEscape(m), file))
+				newMatches, err := w.matchIn(m, file)
 				if err != nil {
 					return nil, nil, err
 				}
