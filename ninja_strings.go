@@ -106,8 +106,8 @@ func parseNinjaString(scope scope, str string) (*ninjaString, error) {
 // if the string contains ninja variable references, or the original string and nil
 // for the *ninjaString if it doesn't.
 func parseNinjaOrSimpleString(scope scope, str string) (*ninjaString, string, error) {
-	// naively pre-allocate slice by counting $ signs
-	n := strings.Count(str, "$")
+	// naively pre-allocate slice by counting $ signs and the bytes of markers of external variables
+	n := strings.Count(str, "$") + strings.Count(str, string(externalVariableMarker))
 	if n == 0 {
 		if len(str) > 0 && str[0] == ' ' {
 			str = "$" + str
@@ -163,6 +163,11 @@ func parseStringState(state *parseState, i int, r rune) (stateFunc, error) {
 		state.varStart = i
 		return parseDollarStartState, nil
 
+	case r == externalVariableMarker:
+		state.varStart = i
+		state.varNameStart = i + 1
+		return parseMarkerState, nil
+
 	case r == eof:
 		return nil, nil
 
@@ -171,10 +176,42 @@ func parseStringState(state *parseState, i int, r rune) (stateFunc, error) {
 	}
 }
 
+// isNinjaVariableNameChar reports whether r can be part of the name of a Ninja
+// variable that is not in a package scope. It is the character set of the name
+// of an ExternalVariable, in a marker and elsewhere.
+func isNinjaVariableNameChar(r rune) bool {
+	return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' ||
+		r >= '0' && r <= '9' || r == '_' || r == '-'
+}
+
+// parseMarkerState reads the name of an external variable after the byte that
+// starts its marker, up to the byte that ends it.
+func parseMarkerState(state *parseState, i int, r rune) (stateFunc, error) {
+	switch {
+	case isNinjaVariableNameChar(r):
+		return parseMarkerState, nil
+
+	case r == externalVariableMarker:
+		name := state.str[state.varNameStart:i]
+		v, ok := externalVariables[name]
+		if !ok {
+			return nil, fmt.Errorf("marker of an undefined external variable %q at byte offset %d",
+				name, state.varStart)
+		}
+		state.pushVariable(state.varStart, i+1, v)
+		return parseStringState, nil
+
+	case r == eof:
+		return nil, fmt.Errorf("unexpected end of string in the marker of an external variable")
+
+	default:
+		return nil, fmt.Errorf("invalid character in the marker of an external variable at byte offset %d", i)
+	}
+}
+
 func parseDollarStartState(state *parseState, i int, r rune) (stateFunc, error) {
 	switch {
-	case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z',
-		r >= '0' && r <= '9', r == '_', r == '-':
+	case isNinjaVariableNameChar(r):
 		// The beginning of a of the variable name.
 		state.varNameStart = i
 		return parseDollarState, nil
@@ -201,8 +238,7 @@ func parseDollarStartState(state *parseState, i int, r rune) (stateFunc, error) 
 
 func parseDollarState(state *parseState, i int, r rune) (stateFunc, error) {
 	switch {
-	case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z',
-		r >= '0' && r <= '9', r == '_', r == '-':
+	case isNinjaVariableNameChar(r):
 		// A part of the variable name.  Keep going.
 		return parseDollarState, nil
 	}
@@ -215,24 +251,13 @@ func parseDollarState(state *parseState, i int, r rune) (stateFunc, error) {
 
 	state.pushVariable(state.varStart, i, v)
 
-	switch {
-	case r == '$':
-		// A dollar after the variable name (e.g. "$blah$").  Start a new one.
-		state.varStart = i
-		return parseDollarStartState, nil
-
-	case r == eof:
-		return nil, nil
-
-	default:
-		return parseStringState, nil
-	}
+	// The character after the variable name can start another reference, such as in "$blah$".
+	return parseStringState(state, i, r)
 }
 
 func parseBracketsState(state *parseState, i int, r rune) (stateFunc, error) {
 	switch {
-	case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z',
-		r >= '0' && r <= '9', r == '_', r == '-', r == '.':
+	case isNinjaVariableNameChar(r), r == '.':
 		// A part of the variable name.  Keep going.
 		return parseBracketsState, nil
 
@@ -368,6 +393,12 @@ func (n *ninjaString) Eval(variables map[Variable]*ninjaString) (string, error) 
 		if v.variable == nil {
 			w.WriteString(" ")
 		} else {
+			if external, ok := v.variable.(*ExternalVariable); ok {
+				// The value is set outside of Blueprint, so the result still contains the reference.
+				w.WriteString(external.Marker())
+				i = int(v.end)
+				continue
+			}
 			variable, ok := variables[v.variable]
 			if !ok {
 				return "", fmt.Errorf("no such global variable: %s", v.variable)

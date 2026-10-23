@@ -140,6 +140,9 @@ func (s *basicScope) LookupVariable(name string) (Variable, error) {
 				return v, nil
 			}
 		}
+		if v, ok := externalVariables[name]; ok {
+			return v, nil
+		}
 		return nil, fmt.Errorf("undefined variable %q", name)
 	}
 }

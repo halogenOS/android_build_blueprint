@@ -494,6 +494,93 @@ func (v *argVariable) String() string {
 	return "<arg>:" + v.name_
 }
 
+// An ExternalVariable is a Ninja variable that build statements reference by
+// its bare name. The generated Ninja files do not define it, and the Ninja
+// file that includes them sets its value. Like an argVariable, it can never
+// be used to create a Ninja assignment statement.
+type ExternalVariable struct {
+	argVariable
+}
+
+var _ Variable = (*ExternalVariable)(nil)
+
+var externalVariables = map[string]*ExternalVariable{}
+
+// NewExternalVariable returns the ExternalVariable called name, which every
+// scope can look up.  It may only be called during a Go package's
+// initialization, once for each name.
+func NewExternalVariable(name string) *ExternalVariable {
+	checkCalledFromInit()
+
+	if err := validateArgName(name); err != nil {
+		panic(err)
+	}
+	if _, present := externalVariables[name]; present {
+		panic(fmt.Errorf("external variable %q is already defined", name))
+	}
+
+	v := &ExternalVariable{argVariable{name}}
+	externalVariables[name] = v
+	return v
+}
+
+// Ref returns the reference to v for a command or an argument of a rule.
+func (v *ExternalVariable) Ref() string {
+	return "${" + v.name_ + "}"
+}
+
+// externalVariableMarker encloses the name of an ExternalVariable in the text
+// that Marker returns. Escaping for Ninja leaves the byte as it is.
+const externalVariableMarker = '\x1f'
+
+// Marker returns a text that stands for the reference to v in a string that is
+// escaped for Ninja before Blueprint reads it, such as a path in a build
+// statement. Blueprint writes the reference in its place.
+func (v *ExternalVariable) Marker() string {
+	return string(externalVariableMarker) + v.name_ + string(externalVariableMarker)
+}
+
+func (v *ExternalVariable) String() string {
+	return "<external>:" + v.name_
+}
+
+// RuleExternalVariables returns the external variables that the command and the response file
+// content of rule refer to. config is the configuration that the rule is defined with. A built-in
+// rule refers to none.
+func RuleExternalVariables(rule Rule, config any) ([]*ExternalVariable, error) {
+	if f, ok := rule.(*ruleFunc); ok {
+		// A rule of a package context is parsed for each call of def, so cache the result.
+		f.externalVariablesOnce.Do(func() {
+			f.externalVariables_, f.externalVariablesErr = ruleExternalVariables(f, config)
+		})
+		return f.externalVariables_, f.externalVariablesErr
+	}
+	return ruleExternalVariables(rule, config)
+}
+
+func ruleExternalVariables(rule Rule, config any) ([]*ExternalVariable, error) {
+	def, err := rule.def(config)
+	if err == errRuleIsBuiltin {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var variables []*ExternalVariable
+	for _, name := range []string{"command", "rspfile_content"} {
+		value, ok := def.Variables[name]
+		if !ok {
+			continue
+		}
+		for _, v := range value.Variables() {
+			if external, ok := v.(*ExternalVariable); ok {
+				variables = append(variables, external)
+			}
+		}
+	}
+	return variables, nil
+}
+
 type staticPool struct {
 	pctx   *packageContext
 	name_  string
@@ -687,6 +774,10 @@ type ruleFunc struct {
 	argNames   map[string]bool
 	scope_     *basicScope
 	sync.Mutex // protects scope_ during lazy creation
+
+	externalVariablesOnce sync.Once
+	externalVariables_    []*ExternalVariable
+	externalVariablesErr  error
 }
 
 // RuleFunc returns a Rule whose value is determined by a function that takes a

@@ -221,6 +221,101 @@ func TestParseNinjaStringWithImportedVar(t *testing.T) {
 	}
 }
 
+var testExternalVariable = NewExternalVariable("test_external")
+
+func TestParseNinjaStringWithExternalVar(t *testing.T) {
+	output, err := parseNinjaString(newScope(nil), "--key "+testExternalVariable.Ref()+"/a.pem")
+	if err != nil {
+		t.Fatalf("unexpected error: %s", err)
+	}
+
+	if g, w := output.Value(&nameTracker{}), "--key ${test_external}/a.pem"; g != w {
+		t.Errorf("incorrect Value output, want %q got %q", w, g)
+	}
+
+	live := newLiveTracker(nil, nil)
+	if err := live.addNinjaStringDeps(output); err != nil {
+		t.Fatalf("unexpected error: %s", err)
+	}
+	if len(live.variables) > 0 {
+		t.Errorf("want an empty list of variable definitions, got %v", live.variables)
+	}
+}
+
+func TestParseNinjaStringWithExternalVarMarker(t *testing.T) {
+	marker := testExternalVariable.Marker()
+	testCases := []struct {
+		input string
+		value string
+		err   string
+	}{
+		{
+			input: marker + "/soong/a b.apk",
+			value: "${test_external}/soong/a b.apk",
+		},
+		{
+			input: "$$a" + marker + "/b $c",
+			value: "$$a${test_external}/b ${namespace.c}",
+		},
+		{
+			input: "$c" + marker,
+			value: "${namespace.c}${test_external}",
+		},
+		{
+			input: "\x1fundefined\x1f/a",
+			err:   `error parsing ninja string "\x1fundefined\x1f/a": marker of an undefined external variable "undefined" at byte offset 0`,
+		},
+		{
+			input: "a\x1ftest_external",
+			err:   "unexpected end of string in the marker of an external variable",
+		},
+		{
+			input: "\x1fa/b\x1f",
+			err:   `error parsing ninja string "\x1fa/b\x1f": invalid character in the marker of an external variable at byte offset 2`,
+		},
+		{
+			// Kati rejects a '.' in the name of a reference as well.
+			input: "\x1fa.b\x1f",
+			err:   `error parsing ninja string "\x1fa.b\x1f": invalid character in the marker of an external variable at byte offset 2`,
+		},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.input, func(t *testing.T) {
+			scope := newLocalScope(nil, "namespace.")
+			if _, err := scope.AddLocalVariable("c", "C"); err != nil {
+				t.Fatalf("unexpected error: %s", err)
+			}
+			output, err := parseNinjaString(scope, testCase.input)
+			if testCase.err != "" {
+				if err == nil || err.Error() != testCase.err {
+					t.Errorf("want error %q, got %v", testCase.err, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %s", err)
+			}
+			if g, w := output.Value(&nameTracker{}), testCase.value; g != w {
+				t.Errorf("incorrect Value output, want %q got %q", w, g)
+			}
+		})
+	}
+}
+
+func TestEvalExternalVariable(t *testing.T) {
+	output, err := parseNinjaString(newScope(nil), testExternalVariable.Marker()+"/a")
+	if err != nil {
+		t.Fatalf("unexpected error: %s", err)
+	}
+	got, err := output.Eval(nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %s", err)
+	}
+	if want := testExternalVariable.Marker() + "/a"; got != want {
+		t.Errorf("incorrect Eval output, want %q got %q", want, got)
+	}
+}
+
 func Test_parseNinjaOrSimpleStrings(t *testing.T) {
 	testCases := []struct {
 		name            string
@@ -405,4 +500,47 @@ func BenchmarkNinjaString_Value(b *testing.B) {
 		}
 	})
 
+}
+
+type sandboxTestConfig struct{}
+
+func (sandboxTestConfig) IsActionSandboxedBuild() bool          { return false }
+func (sandboxTestConfig) ActionSandboxMetrics() *SandboxMetrics { return nil }
+
+var ruleTestPctx = NewPackageContext("android/blueprint/ruletest")
+
+// testRuleFunc returns a rule of a package context with params, which no scope defines.
+func testRuleFunc(name string, params RuleParams) Rule {
+	return &ruleFunc{
+		pctx:       ruleTestPctx.(*packageContext),
+		name_:      name,
+		paramsFunc: func(any) (RuleParams, error) { return params, nil },
+	}
+}
+
+func TestRuleExternalVariables(t *testing.T) {
+	for _, rule := range []struct {
+		name string
+		rule Rule
+		want []*ExternalVariable
+	}{
+		{"external variable", testRuleFunc("withVariable", RuleParams{
+			Command:        "echo " + testExternalVariable.Ref() + " $in > $out",
+			RspfileContent: "$in",
+			Rspfile:        "$out.rsp",
+		}), []*ExternalVariable{testExternalVariable}},
+		{"no external variable", testRuleFunc("plain", RuleParams{Command: "echo $in > $out"}), nil},
+		{"built-in rule", Phony, nil},
+	} {
+		// The second call gives the result that the first call kept.
+		for range 2 {
+			got, err := RuleExternalVariables(rule.rule, sandboxTestConfig{})
+			if err != nil {
+				t.Fatalf("%s: unexpected error: %s", rule.name, err)
+			}
+			if !reflect.DeepEqual(got, rule.want) {
+				t.Errorf("%s: want %v, got %v", rule.name, rule.want, got)
+			}
+		}
+	}
 }
