@@ -17,6 +17,11 @@ package pathtools
 import (
 	"bufio"
 	"bytes"
+	"encoding/binary"
+	"errors"
+	"io"
+	"io/fs"
+	"maps"
 	"os"
 	"reflect"
 	"slices"
@@ -38,6 +43,18 @@ func TestEncodeDecodeGlobCache(t *testing.T) {
 			Matches:  []string{"c/c.c", "d/d.c"},
 		},
 	}
+	listings := map[string]dirListing{
+		"a": {
+			entries:  []dirEntry{{name: "a.go"}, {name: "b", mode: fs.ModeDir}, {name: "c", mode: fs.ModeSymlink}},
+			identity: &dirIdentity{device: 2049, inode: 1 << 40},
+			readTime: 1700000000000000,
+		},
+		"a/b": {entries: []dirEntry{}, identity: &dirIdentity{device: 2049, inode: 7}, readTime: 1},
+	}
+	records := make(map[string][]byte)
+	for dir, listing := range listings {
+		records[dir] = encodeListing(listing)
+	}
 
 	buf := &bytes.Buffer{}
 	w := bufio.NewWriter(buf)
@@ -48,6 +65,10 @@ func TestEncodeDecodeGlobCache(t *testing.T) {
 	err = encoder.encode(globs)
 	if err != nil {
 		t.Fatalf("failed to encode globs: %s", err)
+	}
+	err = encoder.encodeListingRecords(records)
+	if err != nil {
+		t.Fatalf("failed to encode listings: %s", err)
 	}
 	err = w.Flush()
 	if err != nil {
@@ -68,6 +89,20 @@ func TestEncodeDecodeGlobCache(t *testing.T) {
 	if !reflect.DeepEqual(globs, decodedGlobs) {
 		t.Errorf("expected globs %#v, got %#v", globs, decodedGlobs)
 	}
+	decodedRecords, err := decoder.decodeListingRecords(func(dir string) bool { return dir != "a/b" })
+	if err != nil {
+		t.Fatalf("failed to decode listings: %s", err)
+	}
+	if len(decodedRecords) != 1 {
+		t.Errorf("expected only the record of a, got %q", slices.Collect(maps.Keys(decodedRecords)))
+	}
+	decodedListing, err := decodeListing(decodedRecords["a"])
+	if err != nil {
+		t.Fatalf("failed to decode the listing of a: %s", err)
+	}
+	if !reflect.DeepEqual(listings["a"], decodedListing) {
+		t.Errorf("expected listing %#v, got %#v", listings["a"], decodedListing)
+	}
 }
 
 // cachedGlobs are globs written by an earlier run over the files of
@@ -86,10 +121,10 @@ func cachedGlobsFs() FileSystem {
 func restoreCachedGlobs(t *testing.T, fs FileSystem) []string {
 	t.Helper()
 	buf := &bytes.Buffer{}
-	if err := WriteGlobFile(buf, cachedGlobs); err != nil {
+	if err := WriteGlobFile(buf, cachedGlobs, NewDirListings(fs)); err != nil {
 		t.Fatal(err)
 	}
-	restored, _, err := RestoreGlobsFromCache(fs, buf, 0)
+	restored, _, err := RestoreGlobsFromCache(NewDirListings(fs), buf, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,6 +154,96 @@ func (c *statCounter) Stat(name string) (os.FileInfo, error) {
 	c.stats[name]++
 	c.mutex.Unlock()
 	return c.FileSystem.Stat(name)
+}
+
+// failingWriter is a writer whose every write fails.
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) {
+	return 0, errors.New("write failed")
+}
+
+func TestWriteGlobFileReportsAFailedWrite(t *testing.T) {
+	if err := WriteGlobFile(failingWriter{}, cachedGlobs, NewDirListings(cachedGlobsFs())); err == nil {
+		t.Error("WriteGlobFile succeeded on a writer whose every write fails")
+	}
+}
+
+func TestTruncatedGlobFileReportsTheDecodeError(t *testing.T) {
+	// A glob file cut off in its last glob.
+	buf := &bytes.Buffer{}
+	w := bufio.NewWriter(buf)
+	encoder, err := newGlobFileEncoder(w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := encoder.encode(cachedGlobs); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	buf.Truncate(buf.Len() - 1)
+	truncated := buf.Bytes()
+
+	if _, err := CheckForChangedGlobs(cachedGlobsFs(), bytes.NewReader(truncated), 0); !errors.Is(err, io.EOF) {
+		t.Errorf("CheckForChangedGlobs returned %v, want an error wrapping %v", err, io.EOF)
+	}
+	if _, _, err := RestoreGlobsFromCache(NewDirListings(cachedGlobsFs()), bytes.NewReader(truncated), 0); !errors.Is(err, io.EOF) {
+		t.Errorf("RestoreGlobsFromCache returned %v, want an error wrapping %v", err, io.EOF)
+	}
+}
+
+func TestCorruptGlobFileReportsAnError(t *testing.T) {
+	header := []byte(globFileMagic)
+	length := func(n int64) []byte { return binary.AppendVarint(nil, n) }
+	oneGlob := slices.Concat(header, length(1))
+	noGlobs := slices.Concat(header, length(0))
+	testCases := []struct {
+		name     string
+		globFile []byte
+		want     error
+	}{
+		{"negative glob count", slices.Concat(header, length(-1)), errCorruptGlobFile},
+		{"negative string length", slices.Concat(oneGlob, length(-1)), errCorruptGlobFile},
+		{"huge string length", slices.Concat(oneGlob, length(1<<62)), io.EOF},
+		{"negative list length", slices.Concat(oneGlob, length(0), length(-1)), errCorruptGlobFile},
+		{"huge list length", slices.Concat(oneGlob, length(0), length(1<<62)), io.EOF},
+		{"negative listing count", slices.Concat(noGlobs, length(-1)), errCorruptGlobFile},
+		{"negative record length", slices.Concat(noGlobs, length(1), length(1), []byte("a"), length(-1)), errCorruptGlobFile},
+		{"huge record length", slices.Concat(noGlobs, length(1), length(1), []byte("a"), length(1<<62)), io.EOF},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			_, _, err := RestoreGlobsFromCache(NewDirListings(cachedGlobsFs()), bytes.NewReader(testCase.globFile), 0)
+			if !errors.Is(err, testCase.want) {
+				t.Errorf("RestoreGlobsFromCache returned %v, want an error wrapping %v", err, testCase.want)
+			}
+		})
+	}
+}
+
+func TestCorruptListingRecordIsNotUsed(t *testing.T) {
+	header := encodeListing(dirListing{identity: &dirIdentity{device: 1, inode: 2}, readTime: 3})
+	header = header[:len(header)-1] // without the entry count
+	length := func(n int64) []byte { return binary.AppendVarint(nil, n) }
+	testCases := []struct {
+		name   string
+		record []byte
+	}{
+		{"cut off header", header[:1]},
+		{"negative entry count", slices.Concat(header, length(-1))},
+		{"huge entry count", slices.Concat(header, length(1<<62))},
+		{"huge name length", slices.Concat(header, length(1), length(1<<62))},
+		{"mode beyond 32 bits", slices.Concat(header, length(1), length(1), []byte("a"), binary.AppendUvarint(nil, 1<<32))},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			if listing, err := decodeListing(testCase.record); !errors.Is(err, errCorruptGlobFile) {
+				t.Errorf("decodeListing returned %#v, %v, want an error wrapping %v", listing, err, errCorruptGlobFile)
+			}
+		})
+	}
 }
 
 func TestRestoreGlobsFromCacheStatsEachDirectoryOnce(t *testing.T) {

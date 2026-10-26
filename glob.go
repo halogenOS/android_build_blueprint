@@ -58,7 +58,7 @@ func (c *Context) glob(pattern string, excludes []string) ([]string, error) {
 			return globsMapEntry{result: cachedGlob}
 		}
 		// Get a globbed file list
-		g, err := c.fs.Glob(pattern, excludes, pathtools.FollowSymlinks)
+		g, err := c.dirListings.Glob(pattern, excludes, pathtools.FollowSymlinks)
 		if err != nil {
 			return globsMapEntry{err: err}
 		}
@@ -78,7 +78,8 @@ func (c *Context) glob(pattern string, excludes []string) ([]string, error) {
 	return slices.Clone(g.Matches), nil
 }
 
-// WriteGlobFile writes the list of globs and a timestamp to files next to finalOutFile.
+// WriteGlobFile writes the list of globs with the listings of their directories and a timestamp
+// to files next to finalOutFile.
 func (c *Context) WriteGlobFile(finalOutFile string, startTime time.Time) error {
 	var globKeys []globKey
 	c.globs.Range(func(key globKey, value globsMapEntry) bool {
@@ -99,7 +100,7 @@ func (c *Context) WriteGlobFile(finalOutFile string, startTime time.Time) error 
 		return err
 	}
 	defer globsFile.Close()
-	if err := pathtools.WriteGlobFile(globsFile, globs); err != nil {
+	if err := pathtools.WriteGlobFile(globsFile, globs, c.dirListings); err != nil {
 		return err
 	}
 
@@ -112,7 +113,8 @@ func (c *Context) WriteGlobFile(finalOutFile string, startTime time.Time) error 
 
 // RestoreGlobsFromCache reads the list of globs that was written by WriteGlobFile during a
 // previous run and returns any whose dependencies have not changed to avoid redoing all the
-// glob traversals during incremental analysis.
+// glob traversals during incremental analysis. The other globs read only the directories that
+// changed, and read the listings of the others from the glob file.
 func (c *Context) RestoreGlobsFromCache(finalOutFile string) error {
 	c.EventHandler.Begin("restore_globs")
 	defer c.EventHandler.End("restore_globs")
@@ -137,7 +139,7 @@ func (c *Context) RestoreGlobsFromCache(finalOutFile string) error {
 		return err
 	}
 
-	globs, globMetrics, err := pathtools.RestoreGlobsFromCache(c.fs, globsFile, globsTimeMicros)
+	globs, globMetrics, err := pathtools.RestoreGlobsFromCache(c.dirListings, globsFile, globsTimeMicros)
 	if err != nil {
 		return err
 	}

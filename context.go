@@ -193,6 +193,8 @@ type Context struct {
 
 	restoredGlobsFromCache map[globKey]pathtools.GlobResult
 	restoredGlobMetrics    pathtools.RestoredGlobsMetrics
+	// dirListings reads the directories of globs from fs, each directory once.
+	dirListings *pathtools.DirListings
 
 	srcDir           string
 	incrementalDBDir string
@@ -1010,12 +1012,11 @@ type mutatorInfo struct {
 
 func newContext() *Context {
 	eventHandler := metrics.EventHandler{}
-	return &Context{
+	c := &Context{
 		Context:               context.Background(),
 		EventHandler:          &eventHandler,
 		moduleFactories:       make(map[string]ModuleFactory),
 		nameInterface:         NewSimpleNameInterface(),
-		fs:                    pathtools.OsFs,
 		includeTags:           &IncludeTags{},
 		sourceRootDirs:        &SourceRootDirs{},
 		outDir:                nil,
@@ -1025,6 +1026,8 @@ func newContext() *Context {
 		orderOnlyStringsCache: make(OrderOnlyStringsCache),
 		orderOnlyStrings:      syncmap.SyncMap[uniquelist.UniqueList[string], *orderOnlyStringsInfo]{},
 	}
+	c.SetFs(pathtools.OsFs)
+	return c
 }
 
 // NewContext creates a new Context object.  The created context initially has
@@ -1245,7 +1248,7 @@ func restoreFromCache(ctx *Context, soongOutDir string, fileName string) ([]byte
 
 func (c *Context) SetSrcDir(path string) {
 	c.srcDir = path
-	c.fs = pathtools.NewOsFs(path)
+	c.SetFs(pathtools.NewOsFs(path))
 }
 
 func (c *Context) SrcDir() string {
@@ -1865,11 +1868,12 @@ func (c *Context) MockFileSystem(files map[string][]byte) {
 	c.SetModuleListFile(MockModuleListFile)
 
 	// mock the filesystem
-	c.fs = pathtools.MockFs(files)
+	c.SetFs(pathtools.MockFs(files))
 }
 
 func (c *Context) SetFs(fs pathtools.FileSystem) {
 	c.fs = fs
+	c.dirListings = pathtools.NewDirListings(fs)
 }
 
 // openAndParse opens and parses a single Blueprints file, and returns the results

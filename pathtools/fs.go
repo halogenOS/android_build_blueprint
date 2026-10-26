@@ -17,11 +17,14 @@ package pathtools
 import (
 	"bytes"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"io/fs"
 	"io/ioutil"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -132,8 +135,13 @@ type FileSystem interface {
 	// ReadDirNames returns a list of everything in a directory.
 	ReadDirNames(name string) ([]string, error)
 
-	// readDir returns every entry of a directory in name order, with the type of each entry.
-	readDir(name string) ([]fs.DirEntry, error)
+	// readDir returns every entry of a directory in name order, with the type of each entry,
+	// and the identity of the directory that it read, or nil when the file system reports none.
+	// Follows symlinks.
+	readDir(name string) ([]fs.DirEntry, *dirIdentity, error)
+
+	// concurrentReads returns how many reads the file system runs at once.
+	concurrentReads() int
 
 	// Readlink returns the destination of the named symbolic link.
 	Readlink(name string) (string, error)
@@ -145,13 +153,21 @@ type osFs struct {
 	openFilesChan chan bool
 }
 
+// maxOpenFiles is the number of files that an osFs from NewOsFs opens at once.
+// Darwin has a default limit of 256 open files.
+const maxOpenFiles = 200
+
 func NewOsFs(path string) FileSystem {
-	// Darwin has a default limit of 256 open files, rate limit open files to 200
-	limit := 200
 	return &osFs{
 		srcDir:        path,
-		openFilesChan: make(chan bool, limit),
+		openFilesChan: make(chan bool, maxOpenFiles),
 	}
+}
+
+// concurrentReads is the size of the open-file semaphore, also for an osFs
+// without one, as the same default limit of open files applies to it.
+func (fs *osFs) concurrentReads() int {
+	return maxOpenFiles
 }
 
 func (fs *osFs) acquire() {
@@ -274,7 +290,7 @@ func (fs *osFs) IsSymlink(name string) (bool, error) {
 }
 
 func (fs *osFs) Glob(pattern string, excludes []string, follow ShouldFollowSymlinks) (GlobResult, error) {
-	return glob(fs, pattern, excludes, follow)
+	return NewDirListings(fs).Glob(pattern, excludes, follow)
 }
 
 func (fs *osFs) glob(pattern string) ([]string, error) {
@@ -316,10 +332,41 @@ func (fs *osFs) ReadDirNames(name string) ([]string, error) {
 	return contents, nil
 }
 
-func (fs *osFs) readDir(name string) ([]fs.DirEntry, error) {
+func (fs *osFs) readDir(name string) ([]fs.DirEntry, *dirIdentity, error) {
 	fs.acquire()
 	defer fs.release()
-	return os.ReadDir(fs.toAbs(name))
+	// Opened the way os.ReadDir opens a directory, so that the errors are the same.
+	dir, err := os.OpenFile(fs.toAbs(name), os.O_RDONLY|syscall.O_DIRECTORY, 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer dir.Close()
+	info, err := dir.Stat()
+	if err != nil {
+		return nil, nil, err
+	}
+	entries, err := dir.ReadDir(-1)
+	slices.SortFunc(entries, func(a, b os.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
+	return entries, identityOf(info), err
+}
+
+// dirIdentity tells a directory apart from another one that a later walk
+// finds at the same path, such as a directory renamed into its place or the
+// new target of a symbolic link.
+type dirIdentity struct {
+	device, inode uint64
+}
+
+// identityOf returns the identity of the file that info describes, or nil
+// when the file system reports none.
+func identityOf(info os.FileInfo) *dirIdentity {
+	switch sys := info.Sys().(type) {
+	case *syscall.Stat_t:
+		return &dirIdentity{device: uint64(sys.Dev), inode: sys.Ino}
+	case *dirIdentity:
+		return sys
+	}
+	return nil
 }
 
 func (fs *osFs) Readlink(name string) (string, error) {
@@ -541,7 +588,7 @@ func (m *mockFs) IsSymlink(name string) (bool, error) {
 }
 
 func (m *mockFs) Glob(pattern string, excludes []string, follow ShouldFollowSymlinks) (GlobResult, error) {
-	return glob(m, pattern, excludes, follow)
+	return NewDirListings(m).Glob(pattern, excludes, follow)
 }
 
 func unescapeGlob(s string) string {
@@ -586,6 +633,9 @@ type mockStat struct {
 	name string
 	size int64
 	mode os.FileMode
+	// fs and dir are set for a directory: dir is its path with symlinks followed.
+	fs  *mockFs
+	dir string
 }
 
 func (ms *mockStat) Name() string       { return ms.name }
@@ -593,7 +643,19 @@ func (ms *mockStat) IsDir() bool        { return ms.Mode().IsDir() }
 func (ms *mockStat) Size() int64        { return ms.size }
 func (ms *mockStat) Mode() os.FileMode  { return ms.mode }
 func (ms *mockStat) ModTime() time.Time { return time.Time{} }
-func (ms *mockStat) Sys() interface{}   { return nil }
+
+// Sys returns the identity of a directory, which a mockFs derives from the
+// entries of the directory, and nil for other files.
+func (ms *mockStat) Sys() interface{} {
+	if ms.fs == nil {
+		return nil
+	}
+	_, identity, err := ms.fs.readDir(ms.dir)
+	if err != nil {
+		return nil
+	}
+	return identity
+}
 
 func (m *mockFs) Lstat(name string) (os.FileInfo, error) {
 	m.lock.RLock()
@@ -611,6 +673,7 @@ func (m *mockFs) Lstat(name string) (os.FileInfo, error) {
 		ms.size = int64(len(symlink))
 	} else if _, isDir := m.dirs[name]; isDir {
 		ms.mode = os.ModeDir
+		ms.fs, ms.dir = m, name
 	} else if _, isFile := m.files[name]; isFile {
 		ms.mode = 0
 		ms.size = int64(len(m.files[name]))
@@ -635,6 +698,7 @@ func (m *mockFs) Stat(name string) (os.FileInfo, error) {
 
 	if _, isDir := m.dirs[name]; isDir {
 		ms.mode = os.ModeDir
+		ms.fs, ms.dir = m, name
 	} else if _, isFile := m.files[name]; isFile {
 		ms.mode = 0
 		ms.size = int64(len(m.files[name]))
@@ -646,7 +710,7 @@ func (m *mockFs) Stat(name string) (os.FileInfo, error) {
 }
 
 func (m *mockFs) ReadDirNames(name string) ([]string, error) {
-	entries, err := m.readDir(name)
+	entries, _, err := m.readDir(name)
 	if err != nil {
 		return nil, err
 	}
@@ -660,18 +724,18 @@ func (m *mockFs) ReadDirNames(name string) ([]string, error) {
 	return ret, nil
 }
 
-func (m *mockFs) readDir(name string) ([]fs.DirEntry, error) {
+func (m *mockFs) readDir(name string) ([]fs.DirEntry, *dirIdentity, error) {
 	name = m.followSymlinks(filepath.Clean(name))
 
 	exists, isDir, err := m.Exists(name)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if !exists {
-		return nil, os.ErrNotExist
+		return nil, nil, os.ErrNotExist
 	}
 	if !isDir {
-		return nil, os.NewSyscallError("readdir", syscall.ENOTDIR)
+		return nil, nil, os.NewSyscallError("readdir", syscall.ENOTDIR)
 	}
 
 	var entries []fs.DirEntry
@@ -679,16 +743,32 @@ func (m *mockFs) readDir(name string) ([]fs.DirEntry, error) {
 		if dir, file := quickSplit(f); dir == name && file != "" {
 			info, err := m.Lstat(f)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			entries = append(entries, fs.FileInfoToDirEntry(info))
 		}
 	}
-	return entries, nil
+	return entries, contentIdentity(entries), nil
+}
+
+// contentIdentity returns an identity that changes with the entries of a
+// directory and their types, as a mockFs has no inode numbers.
+func contentIdentity(entries []fs.DirEntry) *dirIdentity {
+	hash := fnv.New64a()
+	for _, entry := range entries {
+		fmt.Fprintf(hash, "%s\x00%d\x00", entry.Name(), entry.Type())
+	}
+	return &dirIdentity{inode: hash.Sum64()}
 }
 
 func (m *mockFs) ListDirsRecursive(name string, follow ShouldFollowSymlinks) ([]string, error) {
 	return listDirsRecursive(m, name, follow)
+}
+
+// concurrentReads is the number of threads that run Go code at once, as a
+// mockFs reads from memory.
+func (m *mockFs) concurrentReads() int {
+	return runtime.GOMAXPROCS(0)
 }
 
 func (m *mockFs) Readlink(name string) (string, error) {
@@ -712,5 +792,5 @@ func (m *mockFs) Readlink(name string) (string, error) {
 }
 
 func listDirsRecursive(fs FileSystem, name string, follow ShouldFollowSymlinks) ([]string, error) {
-	return newDirWalk(fs, follow).dirsBelow(name)
+	return newDirWalk(NewDirListings(fs), follow).dirsBelow(name)
 }

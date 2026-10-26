@@ -3,16 +3,22 @@ bootstrap_go_package {
     pkgPath: "github.com/google/blueprint/pathtools",
     deps: [
         "blueprint-deptools",
+        "blueprint-syncmap",
     ],
     srcs: [
+        "cached_listings.go",
+        "dir_listings.go",
         "dir_walk.go",
         "fs.go",
         "glob.go",
         "glob_cache.go",
+        "glob_file_codec.go",
         "lists.go",
         "truncate_on_close.go",
     ],
     testSrcs: [
+        "dir_listings_test.go",
+        "dir_walk_test.go",
         "fs_test.go",
         "glob_test.go",
         "glob_cache_test.go",

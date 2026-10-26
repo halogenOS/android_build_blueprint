@@ -60,14 +60,14 @@ func (result GlobResult) FileList() []byte {
 // In general ModuleContext.GlobWithDeps or SingletonContext.GlobWithDeps
 // should be used instead, as they will automatically set up dependencies
 // to rerun the primary builder when the list of matching files changes.
-func glob(fs FileSystem, pattern string, excludes []string,
+func glob(listings *DirListings, pattern string, excludes []string,
 	follow ShouldFollowSymlinks) (GlobResult, error) {
 
 	if filepath.Base(pattern) == "**" {
 		return GlobResult{}, GlobLastRecursiveErr
 	}
 
-	walk := newDirWalk(fs, follow)
+	walk := newDirWalk(listings, follow)
 	matches, deps, err := walk.recurseGlob(pattern, false)
 
 	if err != nil {
@@ -118,7 +118,7 @@ func (w *dirWalk) recurseGlob(pattern string, hasRecursive bool) (matches, dirs 
 		// If there are no wilds in the pattern, check whether the file exists or not.
 		// Uses filepath.Glob instead of manually statting to get consistent results.
 		pattern = filepath.Clean(pattern)
-		matches, err = w.fsys.glob(pattern)
+		matches, err = w.fsys().glob(pattern)
 		if err != nil {
 			return matches, dirs, err
 		}
@@ -129,7 +129,7 @@ func (w *dirWalk) recurseGlob(pattern string, hasRecursive bool) (matches, dirs 
 			var matchDirs []string
 			for len(matchDirs) == 0 {
 				pattern = filepath.Dir(pattern)
-				matchDirs, err = w.fsys.glob(pattern)
+				matchDirs, err = w.fsys().glob(pattern)
 				if err != nil {
 					return matches, dirs, err
 				}
@@ -155,10 +155,11 @@ func (w *dirWalk) recurseGlob(pattern string, hasRecursive bool) (matches, dirs 
 		return nil, nil, err
 	}
 
+	w.readDirs(dirMatches)
 	for _, m := range dirMatches {
 		isDir, err := w.isDir(m)
 		if os.IsNotExist(err) {
-			if isSymlink, _ := w.fsys.IsSymlink(m); isSymlink {
+			if isSymlink, _ := w.fsys().IsSymlink(m); isSymlink {
 				return nil, nil, fmt.Errorf("dangling symlink: %s", m)
 			}
 		}
