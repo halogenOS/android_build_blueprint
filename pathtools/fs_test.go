@@ -15,6 +15,7 @@
 package pathtools
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -705,6 +706,82 @@ func TestMockFs_Remove(t *testing.T) {
 			}
 			if !reflect.DeepEqual(mock.symlinks, test.symlinksExpected) {
 				t.Errorf("symlinks: want %v, got %v", test.symlinksExpected, mock.symlinks)
+			}
+			if !reflect.DeepEqual(mock.dirs, test.dirsExpected) {
+				t.Errorf("dirs: want %v, got %v", test.dirsExpected, mock.dirs)
+			}
+		})
+	}
+}
+
+func TestMockFs_Rename(t *testing.T) {
+	testCases := []struct {
+		description   string
+		oldpath       string
+		newpath       string
+		err           error
+		filesExpected map[string][]byte
+	}{
+		{
+			description:   "replaces the file at the new path",
+			oldpath:       "a/new",
+			newpath:       "a/old",
+			filesExpected: map[string][]byte{"a/old": []byte("new"), "a/dir/f": nil},
+		},
+		{
+			description:   "fails for a missing file",
+			oldpath:       "a/missing",
+			newpath:       "a/old",
+			err:           os.ErrNotExist,
+			filesExpected: map[string][]byte{"a/new": []byte("new"), "a/old": []byte("old"), "a/dir/f": nil},
+		},
+		{
+			description:   "fails onto a directory",
+			oldpath:       "a/new",
+			newpath:       "a/dir",
+			err:           syscall.EISDIR,
+			filesExpected: map[string][]byte{"a/new": []byte("new"), "a/old": []byte("old"), "a/dir/f": nil},
+		},
+	}
+
+	for _, test := range testCases {
+		t.Run(test.description, func(t *testing.T) {
+			mock := MockFs(map[string][]byte{"a/new": []byte("new"), "a/old": []byte("old"), "a/dir/f": nil}).(*mockFs)
+			if err := mock.Rename(test.oldpath, test.newpath); !errors.Is(err, test.err) {
+				t.Errorf("error: want %v, got %v", test.err, err)
+			}
+			if !reflect.DeepEqual(mock.files, test.filesExpected) {
+				t.Errorf("files: want %v, got %v", test.filesExpected, mock.files)
+			}
+		})
+	}
+}
+
+func TestMockFs_MkdirAll(t *testing.T) {
+	testCases := []struct {
+		description  string
+		path         string
+		err          error
+		dirsExpected map[string]bool
+	}{
+		{
+			description:  "creates every missing directory",
+			path:         "a/b/c",
+			dirsExpected: map[string]bool{"a": true, "a/b": true, "a/b/c": true, ".": true, "/": true},
+		},
+		{
+			description:  "fails below a file without creating any directory",
+			path:         "f/b/c",
+			err:          syscall.ENOTDIR,
+			dirsExpected: map[string]bool{"a": true, ".": true, "/": true},
+		},
+	}
+
+	for _, test := range testCases {
+		t.Run(test.description, func(t *testing.T) {
+			mock := MockFs(map[string][]byte{"a/x": nil, "f": nil}).(*mockFs)
+			if err := mock.MkdirAll(test.path, 0777); !errors.Is(err, test.err) {
+				t.Errorf("error: want %v, got %v", test.err, err)
 			}
 			if !reflect.DeepEqual(mock.dirs, test.dirsExpected) {
 				t.Errorf("dirs: want %v, got %v", test.dirsExpected, mock.dirs)

@@ -461,12 +461,18 @@ func (r ModuleActionCachedData) Encode(ctx gobtools.EncContext, buf *bytes.Buffe
 			}
 		}
 	}
+
+	for val5 := 0; val5 < len(r.RecordsHash); val5++ {
+		if err = gobtools.EncodeUint64(buf, r.RecordsHash[val5]); err != nil {
+			return err
+		}
+	}
 	return err
 }
 
 func (r ModuleActionCachedData) CustomHash(hasher *proptools.Hasher) error {
 	hasher.WriteString(":blueprint.ModuleActionCachedData")
-	hasher.WriteInt(4)
+	hasher.WriteInt(5)
 	hasher.WriteString(":blueprint.proptools.Hash")
 	hasher.WriteString(":.[1]uint64")
 	hasher.WriteInt(len(r.InputHash))
@@ -493,6 +499,13 @@ func (r ModuleActionCachedData) CustomHash(hasher *proptools.Hasher) error {
 		if err := r.GlobCache[val4].CustomHash(hasher); err != nil {
 			return err
 		}
+	}
+	hasher.WriteString(":blueprint.proptools.Hash")
+	hasher.WriteString(":.[1]uint64")
+	hasher.WriteInt(len(r.RecordsHash))
+	for val5 := 0; val5 < len(r.RecordsHash); val5++ {
+		hasher.WriteString(":.uint64")
+		hasher.WriteUint64(uint64(r.RecordsHash[val5]))
 	}
 	return nil
 }
@@ -547,6 +560,13 @@ func (r *ModuleActionCachedData) Decode(ctx gobtools.EncContext, buf *bytes.Read
 			if err = r.GlobCache[val15].Decode(ctx, buf); err != nil {
 				return err
 			}
+		}
+	}
+
+	for val19 := 0; val19 < len(r.RecordsHash); val19++ {
+		err = gobtools.DecodeUint64(buf, &r.RecordsHash[val19])
+		if err != nil {
+			return err
 		}
 	}
 
@@ -1099,3 +1119,113 @@ func (r providerKey) GetTypeId() int16 {
 }
 
 // end of provider.go
+
+// begin of record_stream.go
+func init() {
+	cachedRecordGobRegId = gobtools.RegisterType(func() gobtools.CustomDec { return new(cachedRecord) })
+	cachedRecordListGobRegId = gobtools.RegisterType(func() gobtools.CustomDec { return new(cachedRecordList) })
+}
+
+func (r cachedRecord) Encode(ctx gobtools.EncContext, buf *bytes.Buffer) error {
+	var err error
+
+	if err = gobtools.EncodeString(buf, r.Stream); err != nil {
+		return err
+	}
+
+	if err = gobtools.EncodeString(buf, r.Line); err != nil {
+		return err
+	}
+	return err
+}
+
+func (r cachedRecord) CustomHash(hasher *proptools.Hasher) error {
+	hasher.WriteString(":blueprint.cachedRecord")
+	hasher.WriteInt(2)
+	hasher.WriteString(":.string")
+	hasher.WriteString(r.Stream)
+	hasher.WriteString(":.string")
+	hasher.WriteString(r.Line)
+	return nil
+}
+
+func (r *cachedRecord) Decode(ctx gobtools.EncContext, buf *bytes.Reader) error {
+	var err error
+
+	err = gobtools.DecodeString(buf, &r.Stream)
+	if err != nil {
+		return err
+	}
+
+	err = gobtools.DecodeString(buf, &r.Line)
+	if err != nil {
+		return err
+	}
+
+	return err
+}
+
+var cachedRecordGobRegId int16
+
+func (r cachedRecord) GetTypeId() int16 {
+	return cachedRecordGobRegId
+}
+
+func (r cachedRecordList) Encode(ctx gobtools.EncContext, buf *bytes.Buffer) error {
+	var err error
+
+	if r == nil {
+		if err = gobtools.EncodeInt(buf, -1); err != nil {
+			return err
+		}
+	} else {
+		if err = gobtools.EncodeInt(buf, len(r)); err != nil {
+			return err
+		}
+		for val1 := 0; val1 < len(r); val1++ {
+			if err = r[val1].Encode(ctx, buf); err != nil {
+				return err
+			}
+		}
+	}
+	return err
+}
+
+func (r cachedRecordList) CustomHash(hasher *proptools.Hasher) error {
+	hasher.WriteString(":.[]cachedRecord")
+	hasher.WriteInt(len(r))
+	for val1 := 0; val1 < len(r); val1++ {
+		if err := r[val1].CustomHash(hasher); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *cachedRecordList) Decode(ctx gobtools.EncContext, buf *bytes.Reader) error {
+	var err error
+
+	var val2 int
+	err = gobtools.DecodeInt(buf, &val2)
+	if err != nil {
+		return err
+	}
+	if val2 != -1 {
+		(*r) = make([]cachedRecord, val2)
+		for val3 := 0; val3 < int(val2); val3++ {
+			if err = (*r)[val3].Decode(ctx, buf); err != nil {
+				return err
+			}
+		}
+	}
+
+	return err
+}
+
+var cachedRecordListGobRegId int16
+
+func (r cachedRecordList) GetTypeId() int16 {
+	return cachedRecordListGobRegId
+}
+
+// end of record_stream.go

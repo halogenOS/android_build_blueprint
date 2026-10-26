@@ -38,6 +38,7 @@ const singletonActionsDbName = "singleton_actions.db"
 const providersDbName = "providers.db"
 const referencesDbName = "references.db"
 const ninjaDbName = "ninja.db"
+const recordsDbName = "records.db"
 
 var IncrementalInfoDbNames = []string{
 	moduleActionsDbName,
@@ -45,6 +46,7 @@ var IncrementalInfoDbNames = []string{
 	providersDbName,
 	referencesDbName,
 	ninjaDbName,
+	recordsDbName,
 }
 
 // @auto-generate: gob
@@ -86,6 +88,8 @@ type ModuleActionCachedData struct {
 	ProviderHashes   []ProviderHash
 	OrderOnlyStrings []string
 	GlobCache        []globResultCache
+	// RecordsHash is the hash of the records that the module wrote, or zero if it wrote none.
+	RecordsHash proptools.Hash
 }
 
 // @auto-generate: gob
@@ -108,6 +112,7 @@ type KeyValueStoreCache struct {
 	providerDb   dbtools.KeyValueStore
 	referencesDb dbtools.KeyValueStore
 	ninjaDb      dbtools.KeyValueStore
+	recordsDb    dbtools.KeyValueStore
 
 	writerCh   chan dbWriteRequest
 	writerDone chan bool
@@ -126,6 +131,7 @@ func (b *KeyValueStoreCache) openForTests() error {
 	b.providerDb = &dbtools.InMemKeyValueStore{}
 	b.referencesDb = &dbtools.InMemKeyValueStore{}
 	b.ninjaDb = &dbtools.InMemKeyValueStore{}
+	b.recordsDb = &dbtools.InMemKeyValueStore{}
 	return nil
 }
 
@@ -138,6 +144,7 @@ func (b *KeyValueStoreCache) open(dbPath string) error {
 		openDb(dbPath, providersDbName, &b.providerDb),
 		openDb(dbPath, referencesDbName, &b.referencesDb),
 		openDb(dbPath, ninjaDbName, &b.ninjaDb),
+		openDb(dbPath, recordsDbName, &b.recordsDb),
 	)
 }
 
@@ -201,7 +208,8 @@ func (b *KeyValueStoreCache) close() error {
 		b.singletonActionsDb.Close(),
 		b.providerDb.Close(),
 		b.referencesDb.Close(),
-		b.ninjaDb.Close())
+		b.ninjaDb.Close(),
+		b.recordsDb.Close())
 }
 
 func (b *KeyValueStoreCache) reset(c *Context, dbPath string) error {
@@ -213,7 +221,8 @@ func (b *KeyValueStoreCache) reset(c *Context, dbPath string) error {
 		c.fs.Remove(filepath.Join(dbPath, singletonActionsDbName)),
 		c.fs.Remove(filepath.Join(dbPath, providersDbName)),
 		c.fs.Remove(filepath.Join(dbPath, referencesDbName)),
-		c.fs.Remove(filepath.Join(dbPath, ninjaDbName)))
+		c.fs.Remove(filepath.Join(dbPath, ninjaDbName)),
+		c.fs.Remove(filepath.Join(dbPath, recordsDbName)))
 }
 
 func (b *KeyValueStoreCache) readModuleBuildAction(ctx gobtools.EncContext, key *DataCacheKey) (*ModuleActionCachedData, error) {
@@ -228,6 +237,13 @@ func (b *KeyValueStoreCache) readModuleBuildAction(ctx gobtools.EncContext, key 
 
 func (b *KeyValueStoreCache) readNinjaStatements(key *DataCacheKey) ([]byte, error) {
 	return b.ninjaDb.Get(key.bytes())
+}
+
+// readRecords returns the records cached under key, and false if there are none.
+func (b *KeyValueStoreCache) readRecords(ctx gobtools.EncContext, key *DataCacheKey) (cachedRecordList, bool, error) {
+	var ret cachedRecordList
+	ok, err := read(ctx, b.recordsDb, key.bytes(), &ret)
+	return ret, ok, err
 }
 
 func (b *KeyValueStoreCache) readSingletonBuildAction(ctx gobtools.EncContext, key *DataCacheKey) (*SingletonActionCachedData, error) {
@@ -314,6 +330,10 @@ func (b *KeyValueStoreCache) writeProvider(ctx gobtools.EncContext, hash proptoo
 
 func (b *KeyValueStoreCache) writeNinjaStatements(key *DataCacheKey, data []byte) error {
 	return b.ninjaDb.Put(key.bytes(), data)
+}
+
+func (b *KeyValueStoreCache) writeRecords(ctx gobtools.EncContext, key *DataCacheKey, records cachedRecordList) error {
+	return b.write(ctx, b.recordsDb, key.bytes(), records)
 }
 
 // write encodes data to a byte buffer, and then sends a write request to the providerDbWriter goroutine to write it to the

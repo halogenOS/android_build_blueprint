@@ -109,6 +109,12 @@ type FileSystem interface {
 	// Remove removes a file or a directory.
 	Remove(path string) error
 
+	// Rename moves a file to newpath, replacing the file that is there.
+	Rename(oldpath, newpath string) error
+
+	// MkdirAll creates a directory and every missing directory above it.
+	MkdirAll(path string, perm fs.FileMode) error
+
 	// Exists returns whether the file exists and whether it is a directory.  Follows symlinks.
 	Exists(name string) (bool, bool, error)
 
@@ -260,6 +266,14 @@ func (fs *osFs) Remove(path string) error {
 	}
 
 	return os.RemoveAll(fs.toAbs(path))
+}
+
+func (fs *osFs) Rename(oldpath, newpath string) error {
+	return os.Rename(fs.toAbs(oldpath), fs.toAbs(newpath))
+}
+
+func (fs *osFs) MkdirAll(path string, perm fs.FileMode) error {
+	return os.MkdirAll(fs.toAbs(path), perm)
 }
 
 func (fs *osFs) Exists(name string) (bool, bool, error) {
@@ -506,6 +520,40 @@ func (m *mockFs) Remove(name string) error {
 		delete(m.dirs, name)
 		m.updateAllPaths()
 	}
+	return nil
+}
+
+func (m *mockFs) Rename(oldpath, newpath string) error {
+	m.lock.Lock()
+	defer m.lock.Unlock()
+	oldpath, newpath = filepath.Clean(oldpath), filepath.Clean(newpath)
+	content, ok := m.files[oldpath]
+	if !ok {
+		return &os.LinkError{Op: "rename", Old: oldpath, New: newpath, Err: os.ErrNotExist}
+	}
+	if m.dirs[newpath] {
+		return &os.LinkError{Op: "rename", Old: oldpath, New: newpath, Err: syscall.EISDIR}
+	}
+	delete(m.files, oldpath)
+	m.files[newpath] = content
+	m.updateAllPaths()
+	return nil
+}
+
+func (m *mockFs) MkdirAll(path string, perm fs.FileMode) error {
+	m.lock.Lock()
+	defer m.lock.Unlock()
+	var dirs []string
+	for dir := filepath.Clean(path); dir != "." && dir != "/"; dir = filepath.Dir(dir) {
+		if _, isFile := m.files[dir]; isFile {
+			return &os.PathError{Op: "mkdir", Path: dir, Err: syscall.ENOTDIR}
+		}
+		dirs = append(dirs, dir)
+	}
+	for _, dir := range dirs {
+		m.dirs[dir] = true
+	}
+	m.updateAllPaths()
 	return nil
 }
 

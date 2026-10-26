@@ -246,6 +246,9 @@ type Context struct {
 
 	moduleDebugDataChannel chan []byte
 
+	// recordStreams contains the registered record streams, keyed by their path.
+	recordStreams map[string]*recordStream
+
 	captureBuildParams bool
 
 	// index of the last mutator which uses `CreateModule`.
@@ -736,6 +739,9 @@ type moduleIncrementalInfo struct {
 	// transitiveProvidersHash is the hash of the providers set by
 	// this module and all transitive dependencies of this module.
 	transitiveProvidersHash proptools.Hash
+	// recordsHash is the hash of the records that this module wrote
+	// into the cache, or zero if it wrote none.
+	recordsHash proptools.Hash
 }
 
 type commonIncrementalInfo struct {
@@ -804,6 +810,7 @@ func (m *moduleInfo) clone() *moduleInfo {
 			incrementalDebugInfo:    m.incrementalDebugInfo,
 			providersHash:           m.providersHash,
 			transitiveProvidersHash: m.transitiveProvidersHash,
+			recordsHash:             m.recordsHash,
 		},
 
 		createdOnDemand:                m.createdOnDemand,
@@ -1025,6 +1032,7 @@ func newContext() *Context {
 		requiredNinjaMicro:    0,
 		orderOnlyStringsCache: make(OrderOnlyStringsCache),
 		orderOnlyStrings:      syncmap.SyncMap[uniquelist.UniqueList[string], *orderOnlyStringsInfo]{},
+		recordStreams:         make(map[string]*recordStream),
 	}
 	c.SetFs(pathtools.OsFs)
 	return c
@@ -3491,11 +3499,26 @@ func (c *Context) PrepareBuildActions(config interface{}) (deps []string, errs [
 			deps = append(deps, extraDeps...)
 		}
 
+		if err := c.openRecordStreams(); err != nil {
+			errs = []error{err}
+			return
+		}
+
 		var depsModules []string
 		depsModules, errs = c.generateModuleBuildActions(config, c.liveGlobals)
 		if len(errs) > 0 {
+			if err := c.discardRecordStreams(); err != nil {
+				errs = append(errs, err)
+			}
 			return
 		}
+
+		// Only modules write records, so the streams are complete here.
+		if err := c.finishRecordStreams(); err != nil {
+			errs = []error{err}
+			return
+		}
+		deps = append(deps, c.recordStreamPaths()...)
 
 		pprof.Do(c.Context, pprof.Labels("blueprint", "GC"), func(ctx context.Context) {
 			runtime.GC()
@@ -4138,6 +4161,10 @@ func (c *Context) generateModuleBuildActions(config interface{},
 			}
 
 			depsCh <- mctx.ninjaFileDeps
+
+			if len(mctx.records) > 0 {
+				module.cacheRecords(c, mctx.records)
+			}
 
 			if module.freeAfterGenerateBuildActions {
 				// This module is freed after GenerateBuildActions complete, requiring all future accesses

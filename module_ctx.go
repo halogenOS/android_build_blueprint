@@ -472,6 +472,11 @@ type ModuleContext interface {
 	// GenerateBuildActions, i.e. all later accesses to the module will be via ModuleProxy and not direct access
 	// to the Module.
 	FreeModuleAfterGenerateBuildActions()
+
+	// WriteRecord writes line into the file of the record stream that was registered with the
+	// Context at path. The line must not contain a line break. The line is cached with the build
+	// actions of the module and written again when incremental analysis restores the module.
+	WriteRecord(path, line string)
 }
 
 var _ BaseModuleContext = (*baseModuleContext)(nil)
@@ -619,6 +624,9 @@ type moduleContext struct {
 	scope              *localScope
 	actionDefs         localBuildActions
 	handledMissingDeps bool
+	// records contains the records that the module wrote, if its build actions are cached for
+	// incremental analysis.
+	records cachedRecordList
 }
 
 func EqualModules(m1, m2 ModuleOrProxy) bool {
@@ -966,6 +974,22 @@ func (m *moduleContext) GetMissingDependencies() []string {
 
 func (m *moduleContext) FreeModuleAfterGenerateBuildActions() {
 	m.module.freeAfterGenerateBuildActions = true
+}
+
+func (m *moduleContext) WriteRecord(path, line string) {
+	stream := m.context.registeredRecordStream(path)
+	if stream == nil {
+		m.ModuleErrorf("record stream %s is not registered", path)
+		return
+	}
+	if strings.Contains(line, "\n") {
+		m.ModuleErrorf("record for %s contains a line break: %q", stream.path, line)
+		return
+	}
+	stream.write(line)
+	if m.module.buildActionCacheKey != nil && !m.module.incrementalRestored {
+		m.records = append(m.records, cachedRecord{Stream: stream.path, Line: line})
+	}
 }
 
 func (m *baseModuleContext) EarlyGetMissingDependencies() []string {

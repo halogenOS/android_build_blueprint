@@ -123,6 +123,28 @@ func (m *moduleInfo) restoreModuleBuildActions(ctx *Context) bool {
 		}
 	}
 
+	var records cachedRecordList
+	if data.RecordsHash != proptools.ZeroHash {
+		var found bool
+		records, found, err = ctx.keyValueStoreCache.readRecords(ctx.EncContext, m.buildActionCacheKey)
+		if err != nil {
+			panic(err)
+		}
+		if !found {
+			// Don't restore, the cached records are lost.
+			return false
+		}
+		hash, err := proptools.CalculateHash(records)
+		if err != nil {
+			panic(newPanicErrorf(err, "failed to calculate hash for cached records: %s", m.Name()))
+		}
+		if hash != data.RecordsHash {
+			// Don't restore, the cached records are not the ones that the cached build actions
+			// wrote, for example because a later analysis failed after it cached its records.
+			return false
+		}
+	}
+
 	// Restore the module from the cache.
 	if m.providerInitialValueHashes == nil {
 		m.providerInitialValueHashes = make([]proptools.Hash, len(providerRegistry))
@@ -163,6 +185,11 @@ func (m *moduleInfo) restoreModuleBuildActions(ctx *Context) bool {
 				}
 			}
 		}
+	}
+
+	// The provider test runs GenerateBuildActions of the restored module, which writes the records.
+	if !ctx.incrementalProviderTest {
+		ctx.writeCachedRecords(records)
 	}
 
 	return true
@@ -221,12 +248,26 @@ func (m *moduleInfo) cacheModuleBuildActions(ctx gobtools.EncContext, buildActio
 		ProviderHashes:   providerHashes,
 		OrderOnlyStrings: m.orderOnlyStrings,
 		GlobCache:        m.globCache,
+		RecordsHash:      m.recordsHash,
 	}
 
 	err := buildActionsCache.writeModuleBuildAction(ctx, m.buildActionCacheKey, &buildActionData)
 	if err != nil {
 		panic(err)
 	}
+}
+
+// cacheRecords stores the records that the module wrote, for writing them again when incremental
+// analysis restores the module.
+func (m *moduleInfo) cacheRecords(ctx *Context, records cachedRecordList) {
+	hash, err := proptools.CalculateHash(records)
+	if err != nil {
+		panic(newPanicErrorf(err, "failed to calculate records hash"))
+	}
+	if err := ctx.keyValueStoreCache.writeRecords(ctx.EncContext, m.buildActionCacheKey, records); err != nil {
+		panic(err)
+	}
+	m.recordsHash = hash
 }
 
 type depProviders struct {
