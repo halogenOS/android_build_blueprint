@@ -748,6 +748,71 @@ type commonIncrementalInfo struct {
 	providerInfo
 }
 
+// clone returns a copy of m with its own locks and visit counter, unlocked and zero.
+func (m *moduleInfo) clone() *moduleInfo {
+	return &moduleInfo{
+		typeName:                m.typeName,
+		factory:                 m.factory,
+		relBlueprintsFile:       m.relBlueprintsFile,
+		pos:                     m.pos,
+		propertyPos:             m.propertyPos,
+		createdBy:               m.createdBy,
+		loadHooksCreatedModules: m.loadHooksCreatedModules,
+		variant:                 m.variant,
+		logicModule:             m.logicModule,
+		group:                   m.group,
+		properties:              m.properties,
+		missingDeps:             m.missingDeps,
+		newDirectDeps:           m.newDirectDeps,
+		newOnDemandReverseDeps:  m.newOnDemandReverseDeps,
+		reverseDeps:             m.reverseDeps,
+		forwardDeps:             m.forwardDeps,
+		directDeps:              m.directDeps,
+		splitModules:            m.splitModules,
+		obsoletedByNewVariants:  m.obsoletedByNewVariants,
+		incomingTransitionInfos: m.incomingTransitionInfos,
+
+		splitTransitionInfos:      m.splitTransitionInfos,
+		splitTransitionVariations: m.splitTransitionVariations,
+		currentTransitionMutator:  m.currentTransitionMutator,
+		transitionInfos:           m.transitionInfos,
+		outgoingTransitionCache:   m.outgoingTransitionCache,
+
+		actionDefs:                    m.actionDefs,
+		buildParams:                   m.buildParams,
+		startedMutator:                m.startedMutator,
+		finishedMutator:               m.finishedMutator,
+		startedGenerateBuildActions:   m.startedGenerateBuildActions,
+		finishedGenerateBuildActions:  m.finishedGenerateBuildActions,
+		freeAfterGenerateBuildActions: m.freeAfterGenerateBuildActions,
+		cachedName:                    m.cachedName,
+		cachedString:                  m.cachedString,
+		cachedUniqueName:              m.cachedUniqueName,
+
+		moduleIncrementalInfo: moduleIncrementalInfo{
+			commonIncrementalInfo: commonIncrementalInfo{
+				incrementalRestored:   m.incrementalRestored,
+				hasUnrestoredProvider: m.hasUnrestoredProvider,
+				buildActionCacheKey:   m.buildActionCacheKey,
+				globCache:             m.globCache,
+				providerInfo:          m.providerInfo,
+			},
+			buildActionInputHash:    m.buildActionInputHash,
+			orderOnlyStrings:        m.orderOnlyStrings,
+			incrementalDebugInfo:    m.incrementalDebugInfo,
+			providersHash:           m.providersHash,
+			transitiveProvidersHash: m.transitiveProvidersHash,
+		},
+
+		createdOnDemand:                m.createdOnDemand,
+		createdOnDemandReplaceWith:     m.createdOnDemandReplaceWith,
+		requestedOnDemandVariant:       m.requestedOnDemandVariant,
+		createdOnDemandIncompatible:    m.createdOnDemandIncompatible,
+		createdOnDemandSupportedSplits: m.createdOnDemandSupportedSplits,
+		sortIndex:                      m.sortIndex,
+	}
+}
+
 type variant struct {
 	name       string
 	variations variationMap
@@ -2105,8 +2170,7 @@ func (c *Context) createVariations(origModule *moduleInfo, mutator *mutatorInfo,
 			newLogicModule, newProperties = c.cloneLogicModule(origModule)
 		}
 
-		m := *origModule
-		newModule := &m
+		newModule := origModule.clone()
 		newLogicModule.setInfo(newModule)
 		newModule.directDeps = slices.Clone(origModule.directDeps)
 		newModule.reverseDeps = nil
@@ -6234,8 +6298,6 @@ func debugValue(evaluator proptools.ConfigurableEvaluator, value reflect.Value) 
 		// TODO: add cases as we find them.
 		return fmt.Sprintf("debugValue(Kind=%v, wasInterface=%v)", kind, wasInterface)
 	}
-
-	return nil
 }
 
 // Convert an object in a reflect.Value to a value suitable for outputting to json

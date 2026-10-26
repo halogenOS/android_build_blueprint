@@ -602,7 +602,7 @@ func (d *baseModuleContext) storeCoreModuleInfo() {
 	// Create a minimal copy of the properties of moduleInfo.
 	// TODO (b/448182009): Add more properties if needed.
 	newLogicModule, newProperties := d.context.cloneLogicModule(d.module)
-	newModule := moduleInfo{
+	d.module.group.coreModuleInfo = moduleInfo{
 		logicModule:       newLogicModule,
 		properties:        newProperties,
 		directDeps:        slices.Clone(d.module.directDeps),
@@ -610,7 +610,6 @@ func (d *baseModuleContext) storeCoreModuleInfo() {
 		relBlueprintsFile: d.module.relBlueprintsFile,
 		pos:               d.module.pos,
 	}
-	d.module.group.coreModuleInfo = newModule
 }
 
 var _ ModuleContext = (*moduleContext)(nil)
