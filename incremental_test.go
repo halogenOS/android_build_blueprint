@@ -336,7 +336,7 @@ func TestRestoreBuildActions(t *testing.T) {
 	}
 
 	// Verify that the GenerateBuildActions was skipped for the incremental module
-	incRerun := incInfo.logicModule.(*incrementalModule).GenerateBuildActionsCalled
+	incRerun := !incInfo.incrementalRestored
 	barRerun := barInfo.logicModule.(*barModule).GenerateBuildActionsCalled
 	if incRerun || !barRerun {
 		t.Errorf("failed to skip/rerun GenerateBuildActions: %t %t", incRerun, barRerun)

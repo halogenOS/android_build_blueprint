@@ -152,6 +152,9 @@ func (m *moduleInfo) restoreModuleBuildActions(ctx *Context) bool {
 
 	m.hasUnrestoredProvider = make([]bool, len(providerRegistry))
 	m.incrementalRestored = true
+	// Only freed modules are cached, so the restored module is freed as well, and later code reads
+	// it through ModuleProxy, as after an analysis that ran its GenerateBuildActions.
+	m.freeAfterGenerateBuildActions = true
 
 	for _, provider := range data.ProviderHashes {
 		m.providerInitialValueHashes[provider.Id.id] = provider.Hash
