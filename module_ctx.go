@@ -178,7 +178,7 @@ func (m ModuleProxy) IncrementalInfo() *IncrementalMetricsInfo {
 		IncrementalRestored:        m.moduleInfo.incrementalRestored,
 		HasUnrestoredProvider:      m.moduleInfo.hasUnrestoredProvider,
 		ProviderInitialValueHashes: m.moduleInfo.providerInitialValueHashes,
-		IncrementalSupported:       true,
+		IncrementalSupported:       m.moduleInfo.buildActionCacheKey != nil,
 	}
 }
 
@@ -470,7 +470,8 @@ type ModuleContext interface {
 
 	// FreeModuleAfterGenerateBuildActions marks this module as no longer necessary after the completion of
 	// GenerateBuildActions, i.e. all later accesses to the module will be via ModuleProxy and not direct access
-	// to the Module.
+	// to the Module. Incremental analysis caches only modules that call it, as a module restored from the cache
+	// has nothing but its providers.
 	FreeModuleAfterGenerateBuildActions()
 
 	// WriteRecord writes line into the file of the record stream that was registered with the
@@ -947,23 +948,8 @@ func (m *moduleContext) Build(pctx PackageContext, params BuildParams) {
 
 	m.actionDefs.buildDefs = append(m.actionDefs.buildDefs, def)
 	if def.OrderOnlyStrings.Len() > 0 {
-		if info, loaded := m.context.orderOnlyStrings.LoadOrStore(def.OrderOnlyStrings, &orderOnlyStringsInfo{
-			dedup:       false,
-			incremental: m.module.buildActionCacheKey != nil,
-		}); loaded {
-			for {
-				cpy := *info
-				cpy.dedup = true
-				cpy.incremental = cpy.incremental || m.module.buildActionCacheKey != nil
-				if m.context.orderOnlyStrings.CompareAndSwap(def.OrderOnlyStrings, info, &cpy) {
-					break
-				}
-				if info, loaded = m.context.orderOnlyStrings.Load(def.OrderOnlyStrings); !loaded {
-					// This shouldn't happen
-					panic("order only string was removed unexpectedly")
-				}
-			}
-		}
+		m.context.updateOrderOnlyStringsInfo(def.OrderOnlyStrings, orderOnlyStringsInfo{},
+			func(info *orderOnlyStringsInfo) { info.dedup = true })
 	}
 }
 

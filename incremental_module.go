@@ -167,24 +167,9 @@ func (m *moduleInfo) restoreModuleBuildActions(ctx *Context) bool {
 		if !ok {
 			panic(fmt.Errorf("no cached value found for order only dep: %s", str))
 		}
-		key := uniquelist.Make(orderOnlyStrings)
-		if info, loaded := ctx.orderOnlyStrings.LoadOrStore(key, &orderOnlyStringsInfo{
-			dedup:       true,
-			incremental: true,
-		}); loaded {
-			for {
-				cpy := *info
-				cpy.dedup = true
-				cpy.incremental = true
-				if ctx.orderOnlyStrings.CompareAndSwap(key, info, &cpy) {
-					break
-				}
-				if info, loaded = ctx.orderOnlyStrings.Load(key); !loaded {
-					// This shouldn't happen
-					panic("order only string was removed unexpectedly")
-				}
-			}
-		}
+		ctx.updateOrderOnlyStringsInfo(uniquelist.Make(orderOnlyStrings),
+			orderOnlyStringsInfo{dedup: true, incremental: true},
+			func(info *orderOnlyStringsInfo) { info.dedup, info.incremental = true, true })
 	}
 
 	// The provider test runs GenerateBuildActions of the restored module, which writes the records.

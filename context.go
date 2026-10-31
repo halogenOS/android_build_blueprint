@@ -268,6 +268,24 @@ type orderOnlyStringsInfo struct {
 	dedupName   string
 }
 
+// updateOrderOnlyStringsInfo stores initial as the info of the order-only strings key where the key
+// has none, and otherwise replaces the stored info with a copy that update changed.
+func (c *Context) updateOrderOnlyStringsInfo(key uniquelist.UniqueList[string], initial orderOnlyStringsInfo,
+	update func(info *orderOnlyStringsInfo)) {
+	info, loaded := c.orderOnlyStrings.LoadOrStore(key, &initial)
+	for loaded {
+		cpy := *info
+		update(&cpy)
+		if c.orderOnlyStrings.CompareAndSwap(key, info, &cpy) {
+			return
+		}
+		if info, loaded = c.orderOnlyStrings.Load(key); !loaded {
+			// This shouldn't happen
+			panic("order only string was removed unexpectedly")
+		}
+	}
+}
+
 // A container for String keys. The keys can be used to gate build graph traversal
 type SourceRootDirs struct {
 	dirs []string
@@ -690,7 +708,7 @@ type moduleInfo struct {
 
 	// freeAfterGenerateBuildActions is set if the module called ModuleContext.FreeModuleAfterGenerateBuildActions,
 	// allowing the Module to be freed after GenerateBuildActions complete, and requiring all future accesses
-	// to go through ModuleProxy instead of the Module.
+	// to go through ModuleProxy instead of the Module. Incremental analysis caches only modules that set it.
 	freeAfterGenerateBuildActions bool
 	// cachedName stores the result of Module.Name() after the end of GenerateBuildActions for use in ModuleProxy.Name()
 	cachedName string
@@ -751,8 +769,9 @@ type commonIncrementalInfo struct {
 	// restored.
 	hasUnrestoredProvider []bool
 	providerRestoreLock   sync.Mutex
-	buildActionCacheKey   *DataCacheKey
-	globCache             []globResultCache
+	// buildActionCacheKey is set where the build actions are restored from the cache or written to it.
+	buildActionCacheKey *DataCacheKey
+	globCache           []globResultCache
 	providerInfo
 }
 
@@ -4162,8 +4181,22 @@ func (c *Context) generateModuleBuildActions(config interface{},
 
 			depsCh <- mctx.ninjaFileDeps
 
-			if len(mctx.records) > 0 {
-				module.cacheRecords(c, mctx.records)
+			if !module.incrementalRestored && !module.freeAfterGenerateBuildActions {
+				// Code outside a module that is not freed reads its Go object, which a restored module
+				// leaves empty. Without a cache key, nothing of the module is written to the cache.
+				module.buildActionCacheKey = nil
+			}
+
+			if module.buildActionCacheKey != nil {
+				if len(mctx.records) > 0 {
+					module.cacheRecords(c, mctx.records)
+				}
+				for _, def := range mctx.actionDefs.buildDefs {
+					if def.OrderOnlyStrings.Len() > 0 {
+						c.updateOrderOnlyStringsInfo(def.OrderOnlyStrings, orderOnlyStringsInfo{incremental: true},
+							func(info *orderOnlyStringsInfo) { info.incremental = true })
+					}
+				}
 			}
 
 			if module.freeAfterGenerateBuildActions {
@@ -5749,9 +5782,7 @@ func (c *Context) writeAllModuleActions(nw *ninjaWriter, shardNinja bool, ninjaF
 				defer wg.Done()
 				parallelVisitSimple(slices.Values(modules), parallelVisitLimit,
 					func(m *moduleInfo, _ int) []error {
-						// A module that is not freed is read through its Go object after
-						// GenerateBuildActions, which a restored module would leave empty.
-						if !m.incrementalRestored && m.freeAfterGenerateBuildActions {
+						if !m.incrementalRestored && m.buildActionCacheKey != nil {
 							m.cacheModuleBuildActions(c.EncContext, c.keyValueStoreCache)
 						}
 						return nil
