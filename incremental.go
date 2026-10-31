@@ -186,7 +186,7 @@ func openDb(dbPath string, dbName string, dbToOpen *dbtools.KeyValueStore) error
 	if err != nil {
 		return err
 	}
-	*dbToOpen = db
+	*dbToOpen = dbtools.NewCompressedStore(db)
 	return nil
 }
 

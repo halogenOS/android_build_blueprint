@@ -23,11 +23,18 @@ type Pool[T any] struct {
 }
 
 func New[T any]() Pool[T] {
+	return NewWith(func() *T {
+		var zero T
+		return &zero
+	})
+}
+
+// NewWith returns a pool that creates its values with create when it has none to reuse.
+func NewWith[T any](create func() *T) Pool[T] {
 	return Pool[T]{
 		pool: sync.Pool{
 			New: func() any {
-				var zero T
-				return &zero
+				return create()
 			},
 		},
 	}

@@ -2,12 +2,14 @@ bootstrap_go_package {
     name: "blueprint-dbtools",
     pkgPath: "github.com/google/blueprint/dbtools",
     srcs: [
+        "compressed_store.go",
         "db_tools.go",
     ],
     visibility: [
         "//visibility:public",
     ],
     deps: [
+        "blueprint-pool",
         "blueprint-syncmap",
         "pogreb",
     ],
