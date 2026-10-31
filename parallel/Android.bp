@@ -1,0 +1,8 @@
+// SPDX-FileCopyrightText: The halogenOS Project
+// SPDX-License-Identifier: Apache-2.0
+
+bootstrap_go_package {
+    name: "blueprint-parallel",
+    pkgPath: "github.com/google/blueprint/parallel",
+    srcs: ["parallel.go"],
+}

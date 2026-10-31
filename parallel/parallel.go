@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: Apache-2.0
 
-package blueprint
+package parallel
 
 import (
 	"fmt"
@@ -11,11 +11,11 @@ import (
 	"sync/atomic"
 )
 
-// RunInParallel runs task for every index in [0, n) on one goroutine per usable CPU and returns
-// once all of them are done. Once a task fails, the indices above the lowest failed index are
-// skipped. RunInParallel returns the error of the lowest failed index, or raises its panic again
-// on the goroutine of the caller, so the result does not depend on how the goroutines ran.
-func RunInParallel(n int, task func(i int) error) error {
+// Run runs task for every index in [0, n) on one goroutine per usable CPU and returns once all of
+// them are done. Once a task fails, the indices above the lowest failed index are skipped. Run
+// returns the error of the lowest failed index, or raises its panic again on the goroutine of the
+// caller, so the result does not depend on how the goroutines ran.
+func Run(n int, task func(i int) error) error {
 	var next atomic.Int64
 	var failure lowestFailure
 	failure.index.Store(int64(n))
@@ -65,7 +65,7 @@ func (f *lowestFailure) record(i int64, err error) {
 	}
 }
 
-// taskPanic is a panic recovered on a task of RunInParallel, with the stack of the task.
+// taskPanic is a panic recovered on a task of Run, with the stack of the task.
 type taskPanic struct {
 	value any
 	stack []byte

@@ -26,6 +26,7 @@ import (
 
 	"github.com/google/blueprint/dbtools"
 	"github.com/google/blueprint/gobtools"
+	"github.com/google/blueprint/parallel"
 	"github.com/google/blueprint/pool"
 	"github.com/google/blueprint/proptools"
 	"github.com/google/blueprint/syncmap"
@@ -148,7 +149,8 @@ func openDb(dbPath string, dbName string, dbToOpen *dbtools.KeyValueStore) error
 	if *dbToOpen != nil {
 		panic(fmt.Errorf("db %s is already open", dbName))
 	}
-	db, err := pogreb.Open(filepath.Join(dbPath, dbName), nil)
+	db, err := pogreb.Open(filepath.Join(dbPath, dbName),
+		&pogreb.Options{FileSystem: dbtools.NewMemoryFileSystem()})
 	if err != nil {
 		return err
 	}
@@ -266,7 +268,7 @@ func (b *KeyValueStoreCache) keepProviderValue(ctx gobtools.EncContext, hash pro
 // decodeProviderValues decodes the provider values stored under hashes on all cores and stores
 // them in memory, so that readProvider returns them without reading the disk cache.
 func (b *KeyValueStoreCache) decodeProviderValues(ctx gobtools.EncContext, hashes []proptools.Hash) error {
-	return RunInParallel(len(hashes), func(i int) error {
+	return parallel.Run(len(hashes), func(i int) error {
 		if err := b.keepProviderValue(ctx, hashes[i]); err != nil {
 			return fmt.Errorf("could not decode the provider value with hash %s: %w", hashes[i].FormatUint(16), err)
 		}
