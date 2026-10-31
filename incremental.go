@@ -39,6 +39,7 @@ const providersDbName = "providers.db"
 const referencesDbName = "references.db"
 const ninjaDbName = "ninja.db"
 const recordsDbName = "records.db"
+const valuesReadDbName = "values_read.db"
 
 var IncrementalInfoDbNames = []string{
 	moduleActionsDbName,
@@ -47,6 +48,7 @@ var IncrementalInfoDbNames = []string{
 	referencesDbName,
 	ninjaDbName,
 	recordsDbName,
+	valuesReadDbName,
 }
 
 // @auto-generate: gob
@@ -107,6 +109,9 @@ type KeyValueStoreCache struct {
 	referencesDb dbtools.KeyValueStore
 	ninjaDb      dbtools.KeyValueStore
 	recordsDb    dbtools.KeyValueStore
+	// valuesReadDb stores, for each singleton that always runs, the hashes of the provider values
+	// read by it in the last analysis.
+	valuesReadDb dbtools.KeyValueStore
 
 	// storedProviderHashes contains the hash of every provider value stored or checked in this run.
 	storedProviderHashes syncmap.SyncMap[proptools.Hash, struct{}]
@@ -123,6 +128,7 @@ func (b *KeyValueStoreCache) openForTests() error {
 	b.referencesDb = &dbtools.InMemKeyValueStore{}
 	b.ninjaDb = &dbtools.InMemKeyValueStore{}
 	b.recordsDb = &dbtools.InMemKeyValueStore{}
+	b.valuesReadDb = &dbtools.InMemKeyValueStore{}
 	return nil
 }
 
@@ -134,6 +140,7 @@ func (b *KeyValueStoreCache) open(dbPath string) error {
 		openDb(dbPath, referencesDbName, &b.referencesDb),
 		openDb(dbPath, ninjaDbName, &b.ninjaDb),
 		openDb(dbPath, recordsDbName, &b.recordsDb),
+		openDb(dbPath, valuesReadDbName, &b.valuesReadDb),
 	)
 }
 
@@ -171,7 +178,8 @@ func (b *KeyValueStoreCache) close() error {
 		b.providerDb.Close(),
 		b.referencesDb.Close(),
 		b.ninjaDb.Close(),
-		b.recordsDb.Close())
+		b.recordsDb.Close(),
+		b.valuesReadDb.Close())
 }
 
 func (b *KeyValueStoreCache) reset(c *Context, dbPath string) error {
@@ -184,7 +192,8 @@ func (b *KeyValueStoreCache) reset(c *Context, dbPath string) error {
 		c.fs.Remove(filepath.Join(dbPath, providersDbName)),
 		c.fs.Remove(filepath.Join(dbPath, referencesDbName)),
 		c.fs.Remove(filepath.Join(dbPath, ninjaDbName)),
-		c.fs.Remove(filepath.Join(dbPath, recordsDbName)))
+		c.fs.Remove(filepath.Join(dbPath, recordsDbName)),
+		c.fs.Remove(filepath.Join(dbPath, valuesReadDbName)))
 }
 
 func (b *KeyValueStoreCache) readModuleBuildAction(ctx gobtools.EncContext, key *DataCacheKey) (*ModuleActionCachedData, error) {
@@ -219,36 +228,72 @@ func (b *KeyValueStoreCache) readSingletonBuildAction(ctx gobtools.EncContext, k
 }
 
 func (b *KeyValueStoreCache) readProvider(ctx gobtools.EncContext, hash proptools.Hash, provider *providerKey) (CachedProvider, error) {
-	checkProvider := func(ret CachedProvider) {
-		if *ret.Id != *provider {
-			panic(fmt.Errorf("restored provider %#v but got provider %#v", provider, ret.Id))
-		}
-	}
-
-	// Return the copy cached in memory if it has already been read from the disk cache.
-	if cached, ok := b.cachedProviderHashes.Load(hash); ok {
-		checkProvider(cached)
-		return cached, nil
-	}
-
-	// Read from the disk cache.
-	var ret CachedProvider
-	ok, err := read(ctx, b.providerDb, hash.Bytes(), &ret)
-	if err != nil {
+	ret, ok, err := b.loadProviderValue(ctx, hash)
+	if err != nil || !ok {
 		return CachedProvider{}, err
-	} else if !ok {
-		return CachedProvider{}, nil
 	}
-
-	checkProvider(ret)
-
-	// Insert into the in-memory cache.
-	ret, loaded := b.cachedProviderHashes.LoadOrStore(hash, ret)
-	if loaded {
-		checkProvider(ret)
+	if *ret.Id != *provider {
+		panic(fmt.Errorf("restored provider %#v but got provider %#v", provider, ret.Id))
 	}
-
 	return ret, nil
+}
+
+// loadProviderValue returns the provider value stored under hash, and false if none is stored.
+func (b *KeyValueStoreCache) loadProviderValue(ctx gobtools.EncContext, hash proptools.Hash) (CachedProvider, bool, error) {
+	if err := b.keepProviderValue(ctx, hash); err != nil {
+		return CachedProvider{}, false, err
+	}
+	value, ok := b.cachedProviderHashes.Load(hash)
+	return value, ok, nil
+}
+
+// keepProviderValue decodes the provider value stored under hash into memory, unless it is there
+// already or none is stored. Each value is decoded once and then stored in memory.
+func (b *KeyValueStoreCache) keepProviderValue(ctx gobtools.EncContext, hash proptools.Hash) error {
+	if _, ok := b.cachedProviderHashes.Load(hash); ok {
+		return nil
+	}
+	var value CachedProvider
+	if found, err := read(ctx, b.providerDb, hash.Bytes(), &value); err != nil || !found {
+		return err
+	}
+	// If another goroutine decoded the value at the same time, the value stored first is used, so
+	// that every reader gets the same object.
+	b.cachedProviderHashes.LoadOrStore(hash, value)
+	return nil
+}
+
+// decodeProviderValues decodes the provider values stored under hashes on all cores and stores
+// them in memory, so that readProvider returns them without reading the disk cache.
+func (b *KeyValueStoreCache) decodeProviderValues(ctx gobtools.EncContext, hashes []proptools.Hash) error {
+	return RunInParallel(len(hashes), func(i int) error {
+		if err := b.keepProviderValue(ctx, hashes[i]); err != nil {
+			return fmt.Errorf("could not decode the provider value with hash %s: %w", hashes[i].FormatUint(16), err)
+		}
+		return nil
+	})
+}
+
+// readValuesRead returns the hashes of the provider values read by the singleton in the last
+// analysis, sorted, or none if no analysis stored them.
+func (b *KeyValueStoreCache) readValuesRead(ctx gobtools.EncContext, singleton string) (hashList, error) {
+	var ret hashList
+	found, err := read(ctx, b.valuesReadDb, valuesReadKey(singleton), &ret)
+	if err != nil {
+		return nil, fmt.Errorf("could not read the provider values read by singleton %s in the last analysis: %w", singleton, err)
+	}
+	if !found {
+		return nil, nil
+	}
+	return ret, nil
+}
+
+func (b *KeyValueStoreCache) writeValuesRead(ctx gobtools.EncContext, singleton string, hashes hashList) error {
+	return b.write(ctx, b.valuesReadDb, valuesReadKey(singleton), hashes)
+}
+
+func valuesReadKey(singleton string) []byte {
+	return (&DataCacheKey{Id: singleton}).bytes()
 }
 
 func read(ctx gobtools.EncContext, db dbtools.KeyValueStore, key []byte, ret gobtools.CustomDec) (bool, error) {

@@ -123,9 +123,6 @@ func (d DepSet[T]) EncodeString(c gobtools.EncContext, buf *bytes.Buffer) error 
 	})
 }
 
-// The Gob encoding and decoding logic below only works in a single thread environment,
-// which is currently the case. When parallel Gob cache processing is necessary the logic
-// needs to be revisited.
 func (d DepSet[T]) encodeInternal(c gobtools.EncContext, buf *bytes.Buffer, encode func(buffer *bytes.Buffer, data T) error) error {
 	var err error
 	var zeroDepSet DepSet[T]

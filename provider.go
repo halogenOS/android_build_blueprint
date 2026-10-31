@@ -61,6 +61,12 @@ type providerKey struct {
 
 func (p *providerKey) provider() *providerKey { return p }
 
+// setInGenerateBuildActions returns whether modules or singletons set the provider in
+// GenerateBuildActions, which makes its values ones stored and restored by the cache.
+func (p *providerKey) setInGenerateBuildActions() bool {
+	return p.mutator == "" || p.mutator == singletonTag
+}
+
 type AnyProviderKey interface {
 	provider() *providerKey
 }
@@ -276,7 +282,7 @@ func (c *Context) hasProvider(m *moduleInfo, provider *providerKey) bool {
 }
 
 func maybeRestoreProviders(c *Context, m *commonIncrementalInfo, provider *providerKey) {
-	if provider.mutator != "" && provider.mutator != singletonTag {
+	if !provider.setInGenerateBuildActions() {
 		return
 	}
 

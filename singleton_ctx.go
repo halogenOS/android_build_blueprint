@@ -253,6 +253,9 @@ type singletonContext struct {
 	// depProviders contains the ids of the providers read by the singleton, which it may read
 	// from several goroutines.
 	depProviders syncmap.SyncMap[int, struct{}]
+	// valuesRead records the provider values read by a singleton that always runs, decoded ahead
+	// of the singleton by the next analysis. It is nil for other singletons.
+	valuesRead *valuesReadLog
 }
 
 func (s *singletonContext) Config() interface{} {
@@ -281,7 +284,11 @@ func (s *singletonContext) ModuleType(logicModule ModuleOrProxy) string {
 
 func (s *singletonContext) ModuleProvider(logicModule ModuleOrProxy, provider AnyProviderKey) (any, bool) {
 	s.recordDependency(provider.provider())
-	return s.context.ModuleProvider(logicModule, provider)
+	value, found := s.context.ModuleProvider(logicModule, provider)
+	if found {
+		s.valuesRead.record(&logicModule.info().commonIncrementalInfo, provider.provider())
+	}
+	return value, found
 }
 
 func (s *singletonContext) SetSingletonProvider(provider AnyProviderKey, value any) {
@@ -290,7 +297,11 @@ func (s *singletonContext) SetSingletonProvider(provider AnyProviderKey, value a
 
 func (s *singletonContext) OtherSingletonProvider(singleton SingletonProxy, provider AnyProviderKey) (any, bool) {
 	s.recordDependency(provider.provider())
-	return s.context.singletonProvider(singleton.singleton, provider.provider())
+	value, found := s.context.singletonProvider(singleton.singleton, provider.provider())
+	if found {
+		s.valuesRead.record(&singleton.singleton.commonIncrementalInfo, provider.provider())
+	}
+	return value, found
 }
 
 // recordDependency records that the singleton depends on the values of the provider.

@@ -775,6 +775,16 @@ type commonIncrementalInfo struct {
 	providerInfo
 }
 
+// cachedValueHash returns the hash under which the cache stores the value of provider, and false
+// if the cache does not store it.
+func (m *commonIncrementalInfo) cachedValueHash(provider *providerKey) (proptools.Hash, bool) {
+	if m.buildActionCacheKey == nil || !provider.setInGenerateBuildActions() ||
+		provider.id >= len(m.providerInitialValueHashes) {
+		return proptools.ZeroHash, false
+	}
+	return m.providerInitialValueHashes[provider.id], true
+}
+
 // clone returns a copy of m with its own locks and visit counter, unlocked and zero.
 func (m *moduleInfo) clone() *moduleInfo {
 	return &moduleInfo{
@@ -3519,6 +3529,14 @@ func (c *Context) PrepareBuildActions(config interface{}) (deps []string, errs [
 			return
 		}
 
+		for _, info := range c.singletonInfo {
+			info.incrementalSupported = c.GetIncrementalEnabled() && info.singleton.IncrementalSupported()
+		}
+		decoding := c.decodeValuesReadBySingletons()
+		// Only the singletons need the decoded values, so an analysis that stops before them needs
+		// no error of the decoding.
+		defer decoding.Wait()
+
 		var depsModules []string
 		depsModules, errs = c.generateModuleBuildActions(config, c.liveGlobals)
 		if len(errs) > 0 {
@@ -3538,6 +3556,11 @@ func (c *Context) PrepareBuildActions(config interface{}) (deps []string, errs [
 		pprof.Do(c.Context, pprof.Labels("blueprint", "GC"), func(ctx context.Context) {
 			runtime.GC()
 		})
+
+		if err := decoding.Wait(); err != nil {
+			errs = []error{err}
+			return
+		}
 
 		var depsSingletons []string
 		depsSingletons, errs = c.generateSingletonBuildActions(config, c.singletonInfo, c.liveGlobals)
@@ -4275,6 +4298,10 @@ func (c *Context) generateOneSingletonBuildActions(config interface{},
 		scope:     scope,
 		globals:   liveGlobals,
 	}
+	if c.GetIncrementalEnabled() && !info.incrementalSupported {
+		// The cache never restores the singleton, so it runs in every analysis.
+		sctx.valuesRead = &valuesReadLog{}
+	}
 
 	info.startedGenerateBuildActions = true
 
@@ -4294,6 +4321,11 @@ func (c *Context) generateOneSingletonBuildActions(config interface{},
 		c.restoreSingleton(info)
 		if !info.incrementalRestored || c.incrementalProviderTest {
 			info.singleton.GenerateBuildActions(sctx)
+		}
+		if sctx.valuesRead != nil {
+			if err := c.storeValuesRead(info, sctx.valuesRead); err != nil {
+				sctx.error(err)
+			}
 		}
 		// A caching entry for singletons is only written if the singleton
 		// depends on at least one provider. If zero providers are consumed,
@@ -4364,7 +4396,6 @@ func (c *Context) generateOneSingletonBuildActions(config interface{},
 }
 
 func (c *Context) restoreSingleton(info *singletonInfo) {
-	info.incrementalSupported = c.GetIncrementalEnabled() && info.singleton.IncrementalSupported()
 	if !info.incrementalSupported {
 		return
 	}
