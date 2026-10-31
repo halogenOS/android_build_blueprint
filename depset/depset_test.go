@@ -362,9 +362,6 @@ func TestDepSetGob(t *testing.T) {
 			if err != nil {
 				t.Errorf("failed to serialize depset: %s", err)
 			}
-			if err = ctx.EncodeReferences(); err != nil {
-				t.Errorf("failed to encode references: %v", err)
-			}
 			var fromGob DepSet[string]
 			err = fromGob.DecodeString(ctx, bytes.NewReader(buf.Bytes()))
 
@@ -448,9 +445,6 @@ func TestEncDecReferencesDepsetStruct(t *testing.T) {
 		if err = tc.encoded.Encode(ctx, buf); err != nil {
 			t.Errorf("failed to encode reference: %v", err)
 		}
-		if err = ctx.EncodeReferences(); err != nil {
-			t.Errorf("failed to encode references: %v", err)
-		}
 		reader := bytes.NewReader(buf.Bytes())
 		if tc.decoded1.Decode(ctx, reader); err != nil {
 			t.Errorf("failed to decode references: %v", err)
@@ -498,9 +492,6 @@ func TestEncDecReferencesDepsetString(t *testing.T) {
 		if err = tc.encoded.EncodeString(ctx, buf); err != nil {
 			t.Errorf("failed to encode reference: %v", err)
 		}
-		if err = ctx.EncodeReferences(); err != nil {
-			t.Errorf("failed to encode references: %v", err)
-		}
 		reader := bytes.NewReader(buf.Bytes())
 		if tc.decoded1.DecodeString(ctx, reader); err != nil {
 			t.Errorf("failed to decode references: %v", err)
@@ -547,9 +538,6 @@ func TestEncDecReferencesDepsetInterface(t *testing.T) {
 		}
 		if err = tc.encoded.EncodeInterface(ctx, buf); err != nil {
 			t.Errorf("failed to encode reference: %v", err)
-		}
-		if err = ctx.EncodeReferences(); err != nil {
-			t.Errorf("failed to encode references: %v", err)
 		}
 		reader := bytes.NewReader(buf.Bytes())
 		if tc.decoded1.DecodeInterface(ctx, reader); err != nil {

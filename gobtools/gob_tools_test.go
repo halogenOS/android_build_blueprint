@@ -80,9 +80,6 @@ func TestEncDecReferencesStruct(t *testing.T) {
 		}); err != nil {
 			t.Errorf("failed to encode reference: %v", err)
 		}
-		if err = ctx.EncodeReferences(); err != nil {
-			t.Errorf("failed to encode references: %v", err)
-		}
 		reader := bytes.NewReader(buf.Bytes())
 		if tc.decoded1, err = DecodeReference(ctx, tc.decoded1, reader, func(value *testStruct, buf *bytes.Reader) error {
 			return value.Decode(buf)
@@ -137,9 +134,6 @@ func TestEncDecReferencesString(t *testing.T) {
 			return EncodeString(buf, *value)
 		}); err != nil {
 			t.Errorf("failed to encode reference: %v", err)
-		}
-		if err = ctx.EncodeReferences(); err != nil {
-			t.Errorf("failed to encode references: %v", err)
 		}
 		reader := bytes.NewReader(buf.Bytes())
 		if tc.decoded1, err = DecodeReference(ctx, tc.decoded1, reader, func(value *string, buf *bytes.Reader) error {

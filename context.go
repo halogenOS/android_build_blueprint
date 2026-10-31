@@ -1222,15 +1222,11 @@ func (c *Context) SetSplitAllVariants(s bool) {
 	c.splitAllVariants = s
 }
 
-func (c *Context) CacheAllBuildActions(soongOutDir string) (err error) {
+func (c *Context) CacheAllBuildActions(soongOutDir string) error {
 	if err := cacheEncData(c, soongOutDir, OrderOnlyStringsCacheFile, &c.orderOnlyStringsCache); err != nil {
 		return err
 	}
-	defer func() {
-		err = errors.Join(err, c.keyValueStoreCache.close())
-	}()
-	err = c.EncContext.EncodeReferences()
-	return err
+	return c.keyValueStoreCache.close()
 }
 
 func cacheEncData(ctx *Context, soongOutDir string, fileName string, data gobtools.CustomEnc) error {

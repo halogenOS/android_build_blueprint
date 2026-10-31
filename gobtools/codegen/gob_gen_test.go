@@ -180,9 +180,6 @@ func TestEncDec(t *testing.T) {
 			if err := tc.origin.Encode(ctx, buf); err != nil {
 				t.Errorf("failed to encode %s: %v", tc.name, err)
 			}
-			if err := ctx.EncodeReferences(); err != nil {
-				t.Errorf("failed to encode references: %v", err)
-			}
 			if err := tc.decoded.Decode(ctx, bytes.NewReader(buf.Bytes())); err != nil {
 				t.Errorf("failed to decode %s: %v", tc.name, err)
 			}

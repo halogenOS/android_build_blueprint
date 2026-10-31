@@ -32,7 +32,6 @@ type EncContext interface {
 }
 
 type ReferenceEnc interface {
-	EncodeReferences() error
 	EncodeReference(value any, buf *bytes.Buffer, typ string, encode func(value any, buf *bytes.Buffer) error) error
 	DecodeReference(buf *bytes.Reader, decode func(buf *bytes.Reader) (any, error)) (any, error)
 }
@@ -42,7 +41,8 @@ func NewEncContext(db dbtools.KeyValueStore) EncContext {
 }
 
 type ReferencesEncoder struct {
-	encodedReferences syncmap.SyncMap[any, *encodedReference]
+	// encodedReferences maps each value encoded by reference to its reference ID.
+	encodedReferences syncmap.SyncMap[any, proptools.Hash]
 	decodedReferences syncmap.SyncMap[proptools.Hash, any]
 	db                dbtools.KeyValueStore
 }
@@ -62,12 +62,6 @@ func NewReferencesEncoderForTest() *ReferencesEncoder {
 	return ctx
 }
 
-// encodedReference stores information about an encoded value reference.
-type encodedReference struct {
-	valueRefId          proptools.Hash // The unique hash ID for the value.
-	valueEncodingBuffer *bytes.Buffer  // The buffer containing the encoded actual value (including its own ref ID and length).
-}
-
 func (b *ReferencesEncoder) openForTests() error {
 	if b.db != nil {
 		panic(fmt.Errorf("db is already open"))
@@ -77,56 +71,44 @@ func (b *ReferencesEncoder) openForTests() error {
 	return nil
 }
 
-func (c *ReferencesEncoder) EncodeReferences() error {
-	var err error
-	c.encodedReferences.Range(func(_ any, value *encodedReference) bool {
-		if err = c.db.Put(hashToBytes(value.valueRefId), value.valueEncodingBuffer.Bytes()); err != nil {
-			return false
-		}
-		return true
-	})
-
-	return err
-}
-
+// EncodeReference writes the reference ID of value to buf. The first call for a value stores the
+// value under its reference ID, so later calls only write the ID.
 func (c *ReferencesEncoder) EncodeReference(value any, buf *bytes.Buffer, typ string, encode func(value any, buf *bytes.Buffer) error) error {
-	var encStruct *encodedReference
-	var ok bool
-
-	// Check if the value has already been encoded.
-	if encStruct, ok = c.encodedReferences.Load(value); !ok {
-		// If the value is encountered for the first time:
-		// Calculate a unique hash for the value using the type's specific hash seed.
-		ref, err := proptools.CalculateHashReflection(valueHashConfig{
-			typ:   typ,
-			value: value,
-		})
-		if err != nil {
-			return err
-		}
-
-		// Encode the calculated reference ID into the main buffer (where the value's full encoded data will reside).
-		if err := EncodeUint64(buf, ref[0]); err != nil {
-			return err
-		}
-
-		// Create a new encodedReference struct to store the value's details.
-		encStruct = &encodedReference{
-			valueRefId:          ref,
-			valueEncodingBuffer: new(bytes.Buffer), // Buffer to hold the actual value's encoded data.
-		}
-
-		if err := encode(value, encStruct.valueEncodingBuffer); err != nil {
-			return err
-		}
-
-		// Store the newly created encodedReference in the type-specific map.
-		c.encodedReferences.LoadOrStore(value, encStruct)
-		return nil // Successfully encoded and stored the new value reference.
+	if ref, ok := c.encodedReferences.Load(value); ok {
+		return EncodeUint64(buf, ref[0])
 	}
-	// If the value has been encoded before, just encode its existing reference ID
-	// into the output buffer. This optimizes for repeated values.
-	return EncodeUint64(buf, encStruct.valueRefId[0])
+
+	// Calculate a unique hash for the value using the type's specific hash seed.
+	ref, err := proptools.CalculateHashReflection(valueHashConfig{
+		typ:   typ,
+		value: value,
+	})
+	if err != nil {
+		return err
+	}
+	if err := EncodeUint64(buf, ref[0]); err != nil {
+		return err
+	}
+	if _, claimed := c.encodedReferences.LoadOrStore(value, ref); claimed {
+		return nil
+	}
+	key := hashToBytes(ref)
+	// The reference ID is the hash of the value, so a value stored under it by an earlier run is
+	// this value.
+	if stored, err := c.db.Has(key); err != nil {
+		return fmt.Errorf("could not look up the value of reference %s: %w", ref.FormatUint(16), err)
+	} else if stored {
+		return nil
+	}
+
+	encoded := new(bytes.Buffer)
+	if err := encode(value, encoded); err != nil {
+		return err
+	}
+	if err := c.db.Put(key, encoded.Bytes()); err != nil {
+		return fmt.Errorf("could not store the value of reference %s, %d bytes: %w", ref.FormatUint(16), encoded.Len(), err)
+	}
+	return nil
 }
 
 func (c *ReferencesEncoder) DecodeReference(buf *bytes.Reader, decode func(buf *bytes.Reader) (any, error)) (any, error) {
@@ -144,7 +126,6 @@ func (c *ReferencesEncoder) DecodeReference(buf *bytes.Reader, decode func(buf *
 		data, err := c.db.Get(hashToBytes(ref))
 		if err != nil {
 			panic(fmt.Errorf("failed to Get from db: %v", err))
-			return nil, err
 		}
 
 		// Decode the actual value from its raw byte slice using the provided 'decode' function.
@@ -152,9 +133,10 @@ func (c *ReferencesEncoder) DecodeReference(buf *bytes.Reader, decode func(buf *
 		if value, err = decode(bytes.NewReader(data)); err != nil {
 			return nil, err // Return error if decoding the value from raw bytes fails.
 		}
-		// Store the newly decoded value in the cache for future lookups.
-		c.decodedReferences.LoadOrStore(ref, value)
-		return value, nil // Return the decoded value.
+		// Store the newly decoded value in the cache for future lookups. If another goroutine
+		// decoded the reference at the same time, its value is returned, so every reader gets one object.
+		stored, _ := c.decodedReferences.LoadOrStore(ref, value)
+		return stored, nil
 	} else {
 		// If the value is found in the cache, return the cached value.
 		return v, nil // Assert type and return.
