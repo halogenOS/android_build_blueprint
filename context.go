@@ -3451,7 +3451,7 @@ func (c *Context) PrepareBuildActions(config interface{}) (deps []string, errs [
 		if c.GetIncrementalEnabled() {
 			if c.keyValueStoreCache == nil {
 				c.keyValueStoreCache = &KeyValueStoreCache{}
-				dbPath := filepath.Join(c.SrcDir(), c.IncrementalDBDir())
+				dbPath := JoinPath(c.SrcDir(), c.IncrementalDBDir())
 				// Remove gob files and all the cached data from the key-value store for a full build.
 				if !c.GetIncrementalAnalysis() {
 					err := errors.Join(c.keyValueStoreCache.reset(c, dbPath), c.fs.Remove(filepath.Join(dbPath, OrderOnlyStringsCacheFile)))
