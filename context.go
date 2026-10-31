@@ -1242,7 +1242,7 @@ func cacheEncData(ctx *Context, soongOutDir string, fileName string, data gobtoo
 }
 
 func writeToCache(ctx *Context, soongOutDir string, fileName string, buf *bytes.Buffer) error {
-	file, err := pathtools.OpenWithTruncateOnClose(ctx.fs, filepath.Join(ctx.SrcDir(), soongOutDir, fileName))
+	file, err := pathtools.OpenWithTruncateOnClose(ctx.fs, filepath.Join(JoinPath(ctx.SrcDir(), soongOutDir), fileName))
 	if err != nil {
 		return err
 	}
@@ -1265,7 +1265,7 @@ func restoreEncData(ctx *Context, soongOutDir string, fileName string, data gobt
 }
 
 func restoreFromCache(ctx *Context, soongOutDir string, fileName string) ([]byte, error) {
-	file := filepath.Join(ctx.SrcDir(), soongOutDir, fileName)
+	file := filepath.Join(JoinPath(ctx.SrcDir(), soongOutDir), fileName)
 	if _, err := os.Stat(file); os.IsNotExist(err) {
 		return nil, nil
 	}
