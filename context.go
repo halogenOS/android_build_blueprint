@@ -4191,6 +4191,9 @@ func (c *Context) generateModuleBuildActions(config interface{},
 				if len(mctx.records) > 0 {
 					module.cacheRecords(c, mctx.records)
 				}
+				if !module.incrementalRestored {
+					c.keyValueStoreCache.cacheProvidersInBackground(c.EncContext, module)
+				}
 				for _, def := range mctx.actionDefs.buildDefs {
 					if def.OrderOnlyStrings.Len() > 0 {
 						c.updateOrderOnlyStringsInfo(def.OrderOnlyStrings, orderOnlyStringsInfo{incremental: true},

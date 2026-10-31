@@ -50,6 +50,7 @@ bootstrap_go_package {
     ],
     pkgPath: "github.com/google/blueprint",
     srcs: [
+        "background_tasks.go",
         "blueprint_enc.go",
         "context.go",
         "incremental.go",

@@ -53,6 +53,14 @@ func (s *CompressedStore) Get(key []byte) ([]byte, error) {
 	return value, nil
 }
 
+func (s *CompressedStore) Has(key []byte) (bool, error) {
+	has, err := s.store.Has(key)
+	if err != nil {
+		return false, fmt.Errorf("could not look up a key of a compressed value: %w", err)
+	}
+	return has, nil
+}
+
 func (s *CompressedStore) Close() error {
 	if err := s.store.Close(); err != nil {
 		return fmt.Errorf("could not close the store of compressed values: %w", err)

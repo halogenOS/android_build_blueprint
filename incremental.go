@@ -99,13 +99,6 @@ type SingletonActionCachedData struct {
 	GlobCache                []globResultCache
 }
 
-// A dbWriteRequest is passed to providerDbWriter() through writerCh to write a key-value pair to a database.
-type dbWriteRequest struct {
-	key      proptools.Hash
-	value    *bytes.Buffer
-	provider *providerKey
-}
-
 type KeyValueStoreCache struct {
 	moduleActionsDb    dbtools.KeyValueStore
 	singletonActionsDb dbtools.KeyValueStore
@@ -115,18 +108,15 @@ type KeyValueStoreCache struct {
 	ninjaDb      dbtools.KeyValueStore
 	recordsDb    dbtools.KeyValueStore
 
-	writerCh   chan dbWriteRequest
-	writerDone chan bool
-
-	hashesInProviderDb   map[proptools.Hash]struct{}
+	// storedProviderHashes contains the hash of every provider value stored or checked in this run.
+	storedProviderHashes syncmap.SyncMap[proptools.Hash, struct{}]
+	providerWrites       backgroundTasks
 	cachedProviderHashes syncmap.SyncMap[proptools.Hash, CachedProvider]
 }
 
 var bufferPool = pool.New[bytes.Buffer]()
 
 func (b *KeyValueStoreCache) openForTests() error {
-	b.hashesInProviderDb = make(map[proptools.Hash]struct{})
-	b.providerDbWriter()
 	b.moduleActionsDb = &dbtools.InMemKeyValueStore{}
 	b.singletonActionsDb = &dbtools.InMemKeyValueStore{}
 	b.providerDb = &dbtools.InMemKeyValueStore{}
@@ -137,8 +127,6 @@ func (b *KeyValueStoreCache) openForTests() error {
 }
 
 func (b *KeyValueStoreCache) open(dbPath string) error {
-	b.hashesInProviderDb = make(map[proptools.Hash]struct{})
-	b.providerDbWriter()
 	return errors.Join(
 		openDb(dbPath, moduleActionsDbName, &b.moduleActionsDb),
 		openDb(dbPath, singletonActionsDbName, &b.singletonActionsDb),
@@ -147,35 +135,6 @@ func (b *KeyValueStoreCache) open(dbPath string) error {
 		openDb(dbPath, ninjaDbName, &b.ninjaDb),
 		openDb(dbPath, recordsDbName, &b.recordsDb),
 	)
-}
-
-// providerDbWriter starts a background goroutine that takes write requests from
-// b.writerCh and writes them to the database.  It avoids lock contention
-// on the database by moving all writes into a single goroutine, and verifies
-// that a given provider hash is only written once.
-func (b *KeyValueStoreCache) providerDbWriter() {
-	b.writerCh = make(chan dbWriteRequest, 1000)
-	b.writerDone = make(chan bool)
-	go func() {
-		defer close(b.writerDone)
-		for req := range b.writerCh {
-			b.handleDbWriteRequest(req)
-		}
-	}()
-}
-
-func (b *KeyValueStoreCache) handleDbWriteRequest(req dbWriteRequest) {
-	// The request contains a buffer in req.value that should be returned to the pool.
-	defer bufferPool.Put(req.value)
-
-	if _, stored := b.hashesInProviderDb[req.key]; stored {
-		return
-	}
-	b.hashesInProviderDb[req.key] = struct{}{}
-	err := b.providerDb.Put(req.key.Bytes(), req.value.Bytes())
-	if err != nil {
-		panic(fmt.Errorf("could not store a value of provider %s, %d bytes: %w", req.provider.typ, req.value.Len(), err))
-	}
 }
 
 func openDb(dbPath string, dbName string, dbToOpen *dbtools.KeyValueStore) error {
@@ -190,21 +149,23 @@ func openDb(dbPath string, dbName string, dbToOpen *dbtools.KeyValueStore) error
 	return nil
 }
 
-func (b *KeyValueStoreCache) flush() {
-	// Close the writerCh.  Any calls to write() concurrent with the call to flush() may panic.
-	close(b.writerCh)
-	// Wait for the providerDbWriter goroutine to finish.
-	<-b.writerDone
-	// Restart the providerDbWriter goroutine
-	b.providerDbWriter()
+// cacheProvidersInBackground stores the providers of a module in a goroutine waited for by close.
+// It waits while one store per usable CPU runs, so that only that many sets of encoded values
+// are in memory.
+func (b *KeyValueStoreCache) cacheProvidersInBackground(ctx gobtools.EncContext, m *moduleInfo) {
+	b.providerWrites.Go(func() error {
+		return m.cacheProviders(ctx, b)
+	})
+}
+
+// flush waits until the providers of every module are stored, and returns why storing failed.
+func (b *KeyValueStoreCache) flush() error {
+	return b.providerWrites.Wait()
 }
 
 func (b *KeyValueStoreCache) close() error {
-	// Close the writerCh.  Any calls to write() after this will panic.
-	close(b.writerCh)
-	// Wait for the providerDbWriter goroutine to finish.
-	<-b.writerDone
 	return errors.Join(
+		b.flush(),
 		b.moduleActionsDb.Close(),
 		b.singletonActionsDb.Close(),
 		b.providerDb.Close(),
@@ -311,23 +272,33 @@ func (b *KeyValueStoreCache) writeSingletonBuildAction(ctx gobtools.EncContext, 
 	return b.write(ctx, b.singletonActionsDb, key.bytes(), data)
 }
 
+// writeProvider stores a provider value under its hash, unless this or an earlier run stored it.
 func (b *KeyValueStoreCache) writeProvider(ctx gobtools.EncContext, hash proptools.Hash, provider CachedProvider) error {
-	buf := bufferPool.Get()
-	buf.Reset()
-
-	err := provider.Encode(ctx, buf)
-	if err != nil {
-		bufferPool.Put(buf)
+	if first, err := b.firstToStore(hash); err != nil || !first {
 		return err
 	}
 
-	// The buffer is transferred to the dbWriteRequest, so it must not be returned to the pool.
-	b.writerCh <- dbWriteRequest{
-		key:      hash,
-		value:    buf,
-		provider: provider.Id,
+	buf := bufferPool.Get()
+	defer bufferPool.Put(buf)
+	buf.Reset()
+
+	if err := provider.Encode(ctx, buf); err != nil {
+		return err
+	}
+	if err := b.providerDb.Put(hash.Bytes(), buf.Bytes()); err != nil {
+		return fmt.Errorf("could not store a value of provider %s, %d bytes: %w", provider.Id.typ, buf.Len(), err)
 	}
 	return nil
+}
+
+// firstToStore returns whether the provider value with this hash is neither stored by an earlier
+// run nor claimed by another caller of this run.
+func (b *KeyValueStoreCache) firstToStore(hash proptools.Hash) (bool, error) {
+	if _, claimed := b.storedProviderHashes.LoadOrStore(hash, struct{}{}); claimed {
+		return false, nil
+	}
+	stored, err := b.providerDb.Has(hash.Bytes())
+	return !stored, err
 }
 
 func (b *KeyValueStoreCache) writeNinjaStatements(key *DataCacheKey, data []byte) error {
@@ -338,8 +309,7 @@ func (b *KeyValueStoreCache) writeRecords(ctx gobtools.EncContext, key *DataCach
 	return b.write(ctx, b.recordsDb, key.bytes(), records)
 }
 
-// write encodes data to a byte buffer, and then sends a write request to the providerDbWriter goroutine to write it to the
-// database.
+// write encodes data to a byte buffer and stores it in db under key.
 func (b *KeyValueStoreCache) write(ctx gobtools.EncContext, db dbtools.KeyValueStore, key []byte, data gobtools.CustomEnc) error {
 	buf := bufferPool.Get()
 	defer bufferPool.Put(buf)

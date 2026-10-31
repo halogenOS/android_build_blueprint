@@ -9,6 +9,7 @@ import (
 type KeyValueStore interface {
 	Put(key []byte, value []byte) error
 	Get(key []byte) ([]byte, error)
+	Has(key []byte) (bool, error)
 	Close() error
 }
 
@@ -31,4 +32,9 @@ func (s *InMemKeyValueStore) Get(key []byte) ([]byte, error) {
 	} else {
 		return ret, nil
 	}
+}
+
+func (s *InMemKeyValueStore) Has(key []byte) (bool, error) {
+	_, ok := s.data.Load(string(key))
+	return ok, nil
 }

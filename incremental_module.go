@@ -17,6 +17,7 @@ package blueprint
 import (
 	"encoding/json"
 	"fmt"
+	"iter"
 	"strings"
 
 	"github.com/google/blueprint/gobtools"
@@ -210,25 +211,40 @@ func (m *moduleInfo) calculateProviderHash() {
 	}
 }
 
+// cachedProviderIds yields the ids of the providers set by the module in GenerateBuildActions,
+// which are the ones stored by the cache.
+func (m *moduleInfo) cachedProviderIds() iter.Seq[int] {
+	return func(yield func(int) bool) {
+		for i, p := range m.providers {
+			if p != nil && providerRegistry[i].mutator == "" && !yield(i) {
+				return
+			}
+		}
+	}
+}
+
+func (m *moduleInfo) cacheProviders(ctx gobtools.EncContext, buildActionsCache *KeyValueStoreCache) error {
+	for i := range m.cachedProviderIds() {
+		err := buildActionsCache.writeProvider(ctx, m.providerInitialValueHashes[i],
+			CachedProvider{
+				Id:    providerRegistry[i],
+				Value: m.providers[i],
+			})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (m *moduleInfo) cacheModuleBuildActions(ctx gobtools.EncContext, buildActionsCache *KeyValueStoreCache) {
 	var providerHashes []ProviderHash
-
-	for i, p := range m.providers {
-		if p != nil && providerRegistry[i].mutator == "" {
-			err := buildActionsCache.writeProvider(ctx, m.providerInitialValueHashes[i],
-				CachedProvider{
-					Id:    providerRegistry[i],
-					Value: p,
-				})
-			if err != nil {
-				panic(err)
-			}
-			providerHashes = append(providerHashes,
-				ProviderHash{
-					Id:   providerRegistry[i],
-					Hash: m.providerInitialValueHashes[i],
-				})
-		}
+	for i := range m.cachedProviderIds() {
+		providerHashes = append(providerHashes,
+			ProviderHash{
+				Id:   providerRegistry[i],
+				Hash: m.providerInitialValueHashes[i],
+			})
 	}
 
 	buildActionData := ModuleActionCachedData{
