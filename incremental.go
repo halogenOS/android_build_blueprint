@@ -101,8 +101,9 @@ type SingletonActionCachedData struct {
 
 // A dbWriteRequest is passed to providerDbWriter() through writerCh to write a key-value pair to a database.
 type dbWriteRequest struct {
-	key   proptools.Hash
-	value *bytes.Buffer
+	key      proptools.Hash
+	value    *bytes.Buffer
+	provider *providerKey
 }
 
 type KeyValueStoreCache struct {
@@ -173,7 +174,7 @@ func (b *KeyValueStoreCache) handleDbWriteRequest(req dbWriteRequest) {
 	b.hashesInProviderDb[req.key] = struct{}{}
 	err := b.providerDb.Put(req.key.Bytes(), req.value.Bytes())
 	if err != nil {
-		panic(err)
+		panic(fmt.Errorf("could not store a value of provider %s, %d bytes: %w", req.provider.typ, req.value.Len(), err))
 	}
 }
 
@@ -322,8 +323,9 @@ func (b *KeyValueStoreCache) writeProvider(ctx gobtools.EncContext, hash proptoo
 
 	// The buffer is transferred to the dbWriteRequest, so it must not be returned to the pool.
 	b.writerCh <- dbWriteRequest{
-		key:   hash,
-		value: buf,
+		key:      hash,
+		value:    buf,
+		provider: provider.Id,
 	}
 	return nil
 }
