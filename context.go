@@ -4269,12 +4269,11 @@ func (c *Context) generateOneSingletonBuildActions(config interface{},
 	scope := newLocalScope(nil, singletonNamespacePrefix(info.name))
 
 	sctx := &singletonContext{
-		singleton:    info,
-		context:      c,
-		config:       config,
-		scope:        scope,
-		globals:      liveGlobals,
-		depProviders: make(map[int]bool),
+		singleton: info,
+		context:   c,
+		config:    config,
+		scope:     scope,
+		globals:   liveGlobals,
 	}
 
 	info.startedGenerateBuildActions = true
@@ -4306,7 +4305,7 @@ func (c *Context) generateOneSingletonBuildActions(config interface{},
 		// ensuring system consistency.
 		if info.buildActionCacheKey != nil && !info.incrementalRestored {
 			cache := make(map[int]proptools.Hash)
-			for k, _ := range sctx.depProviders {
+			sctx.depProviders.Range(func(k int, _ struct{}) bool {
 				// A singleton might depend on both module providers and singleton providers, and
 				// the hashes of all the former are stored in context globally, and the hashes of
 				// the latter are stored inside the current singletonInfo.
@@ -4315,7 +4314,8 @@ func (c *Context) generateOneSingletonBuildActions(config interface{},
 				} else {
 					cache[k] = c.providerValueHashes[k]
 				}
-			}
+				return true
+			})
 
 			var providerHashes []ProviderHash
 			for i, p := range info.providers {

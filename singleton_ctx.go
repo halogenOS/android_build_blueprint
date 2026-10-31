@@ -16,9 +16,11 @@ package blueprint
 
 import (
 	"fmt"
+	"sync"
 
 	"github.com/google/blueprint/pathtools"
 	"github.com/google/blueprint/proptools"
+	"github.com/google/blueprint/syncmap"
 )
 
 type Singleton interface {
@@ -240,13 +242,17 @@ type singletonContext struct {
 
 	subninjas     []string
 	ninjaFileDeps []string
-	errs          []error
 
 	visitingDep depInfo
 
 	actionDefs localBuildActions
 
-	depProviders map[int]bool
+	// errsLock protects errs, as a singleton may report errors from several goroutines.
+	errsLock sync.Mutex
+	errs     []error
+	// depProviders contains the ids of the providers read by the singleton, which it may read
+	// from several goroutines.
+	depProviders syncmap.SyncMap[int, struct{}]
 }
 
 func (s *singletonContext) Config() interface{} {
@@ -274,7 +280,7 @@ func (s *singletonContext) ModuleType(logicModule ModuleOrProxy) string {
 }
 
 func (s *singletonContext) ModuleProvider(logicModule ModuleOrProxy, provider AnyProviderKey) (any, bool) {
-	s.depProviders[provider.provider().id] = true
+	s.recordDependency(provider.provider())
 	return s.context.ModuleProvider(logicModule, provider)
 }
 
@@ -283,8 +289,21 @@ func (s *singletonContext) SetSingletonProvider(provider AnyProviderKey, value a
 }
 
 func (s *singletonContext) OtherSingletonProvider(singleton SingletonProxy, provider AnyProviderKey) (any, bool) {
-	s.depProviders[provider.provider().id] = true
+	s.recordDependency(provider.provider())
 	return s.context.singletonProvider(singleton.singleton, provider.provider())
+}
+
+// recordDependency records that the singleton depends on the values of the provider.
+func (s *singletonContext) recordDependency(provider *providerKey) {
+	addToSet(&s.depProviders, provider.id)
+}
+
+// addToSet adds key to set. It looks the key up first, so that goroutines adding the same key
+// again only read the map.
+func addToSet[K comparable](set *syncmap.SyncMap[K, struct{}], key K) {
+	if _, ok := set.Load(key); !ok {
+		set.Store(key, struct{}{})
+	}
 }
 
 func (s *singletonContext) BlueprintFile(logicModule ModuleOrProxy) string {
@@ -293,6 +312,8 @@ func (s *singletonContext) BlueprintFile(logicModule ModuleOrProxy) string {
 
 func (s *singletonContext) error(err error) {
 	if err != nil {
+		s.errsLock.Lock()
+		defer s.errsLock.Unlock()
 		s.errs = append(s.errs, err)
 	}
 }
@@ -315,6 +336,8 @@ func (s *singletonContext) OtherModulePropertyErrorf(logicModule ModuleOrProxy, 
 }
 
 func (s *singletonContext) Failed() bool {
+	s.errsLock.Lock()
+	defer s.errsLock.Unlock()
 	return len(s.errs) > 0
 }
 
