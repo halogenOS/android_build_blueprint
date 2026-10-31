@@ -24,7 +24,6 @@ type recordModule struct {
 	properties struct {
 		Records []string
 	}
-	generateBuildActionsCalled bool
 }
 
 func newRecordModule() (Module, []interface{}) {
@@ -32,11 +31,12 @@ func newRecordModule() (Module, []interface{}) {
 	return m, []interface{}{&m.SimpleName.Properties, &m.properties}
 }
 
+// GenerateBuildActions frees the module, as only freed modules are cached.
 func (m *recordModule) GenerateBuildActions(ctx ModuleContext) {
-	m.generateBuildActionsCalled = true
 	for _, record := range m.properties.Records {
 		ctx.WriteRecord(testRecordStreamPath, record)
 	}
+	ctx.FreeModuleAfterGenerateBuildActions()
 }
 
 // newRecordStreamFs returns a mock file system with a Blueprints file, which recordStreamSetup
@@ -294,9 +294,9 @@ func TestRecordStreamRestoresLinesOfCachedModules(t *testing.T) {
 			}
 
 			for _, name := range []string{"a", "b"} {
-				module := ctx.moduleGroupFromName(name, nil).modules.firstModule().logicModule.(*recordModule)
-				if module.generateBuildActionsCalled != test.wantGenerated {
-					t.Errorf("module %s: want generated %t, got %t", name, test.wantGenerated, module.generateBuildActionsCalled)
+				generated := !ctx.moduleGroupFromName(name, nil).modules.firstModule().incrementalRestored
+				if generated != test.wantGenerated {
+					t.Errorf("module %s: want generated %t, got %t", name, test.wantGenerated, generated)
 				}
 			}
 			got := sortRecordLines(readTestFile(t, fs, testRecordStreamPath))

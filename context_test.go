@@ -153,7 +153,7 @@ func (b *baseTestModule) GenerateBuildActions(ctx ModuleContext) {
 	for _, src := range b.properties.Srcs {
 		ctx.GlobWithDeps(src, b.properties.Exclude_srcs)
 	}
-	ctx.VisitDirectDeps(func(module Module) {
+	ctx.VisitDirectDepsProxy(func(module ModuleProxy) {
 		OtherModuleProvider(ctx, module, IncrementalTestProviderKey)
 	})
 	SetProvider(ctx, IncrementalTestProviderKey, IncrementalTestInfo{

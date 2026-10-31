@@ -5749,7 +5749,9 @@ func (c *Context) writeAllModuleActions(nw *ninjaWriter, shardNinja bool, ninjaF
 				defer wg.Done()
 				parallelVisitSimple(slices.Values(modules), parallelVisitLimit,
 					func(m *moduleInfo, _ int) []error {
-						if !m.incrementalRestored {
+						// A module that is not freed is read through its Go object after
+						// GenerateBuildActions, which a restored module would leave empty.
+						if !m.incrementalRestored && m.freeAfterGenerateBuildActions {
 							m.cacheModuleBuildActions(c.EncContext, c.keyValueStoreCache)
 						}
 						return nil

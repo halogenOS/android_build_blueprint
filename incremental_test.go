@@ -77,6 +77,12 @@ build MyIncrementalModule_phony_output: phony || dedup-d479e9a8133ff998
     tags = module_name=MyIncrementalModule;module_type=incremental_module;rule_name=phony
 `
 
+// GenerateBuildActions frees the module, as only freed modules are cached.
+func (m *incrementalModule) GenerateBuildActions(ctx ModuleContext) {
+	m.baseTestModule.GenerateBuildActions(ctx)
+	ctx.FreeModuleAfterGenerateBuildActions()
+}
+
 func newIncrementalModule() (Module, []interface{}) {
 	m := &incrementalModule{}
 	return m, []interface{}{&m.baseTestModule.properties, &m.SimpleName.Properties}
@@ -180,7 +186,7 @@ func incrementalSetupForRestore(ctx *Context, orderOnlyStrings []string) any {
 		panic(err)
 	}
 
-	cacheKey, hash := calculateHashKey(ctx, incInfo, []proptools.Hash{hash})
+	cacheKey, hash := calculateHashKey(ctx, incInfo, hashProperties(incInfo), []proptools.Hash{hash})
 	var providerValue any = IncrementalTestInfo{Value: "MyIncrementalModule"}
 	providerHash, _ := proptools.CalculateHashReflection(providerValue)
 	ctx.keyValueStoreCache.writeModuleBuildAction(ctx.EncContext, &cacheKey, &ModuleActionCachedData{
@@ -206,15 +212,21 @@ func incrementalSetupForRestore(ctx *Context, orderOnlyStrings []string) any {
 	return providerValue
 }
 
-func calculateHashKey(ctx *Context, m *moduleInfo, providerHashes []proptools.Hash) (DataCacheKey, proptools.Hash) {
+// hashProperties returns the hash of the properties of m. It is called before
+// GenerateBuildActions, which frees the properties of a module that is cached.
+func hashProperties(m *moduleInfo) proptools.Hash {
 	hash, err := proptools.CalculateHashReflection(m.properties)
 	if err != nil {
 		panic(newPanicErrorf(err, "failed to calculate properties hash"))
 	}
+	return hash
+}
+
+func calculateHashKey(ctx *Context, m *moduleInfo, propertiesHash proptools.Hash, providerHashes []proptools.Hash) (DataCacheKey, proptools.Hash) {
 	cacheInput := new(ModuleBuildActionCacheInput)
-	cacheInput.PropertiesHash = hash
+	cacheInput.PropertiesHash = propertiesHash
 	cacheInput.DepProviderHashes = providerHashes
-	hash, err = proptools.CalculateHash(cacheInput)
+	hash, err := proptools.CalculateHash(cacheInput)
 	if err != nil {
 		panic(newPanicErrorf(err, "failed to calculate cache input hash"))
 	}
@@ -245,6 +257,8 @@ func calculateGlobCache() []globResultCache {
 func TestCacheBuildActions(t *testing.T) {
 	ctx := incrementalSetup(t)
 	ctx.SetIncrementalEnabled(true)
+	incInfo := ctx.moduleGroupFromName("MyIncrementalModule", nil).modules.firstModule()
+	propertiesHash := hashProperties(incInfo)
 
 	_, errs := ctx.PrepareBuildActions(nil)
 	if len(errs) > 0 {
@@ -259,12 +273,11 @@ func TestCacheBuildActions(t *testing.T) {
 	w := newNinjaWriter(buf)
 	ctx.writeAllModuleActions(w, true, "test.ninja")
 
-	incInfo := ctx.moduleGroupFromName("MyIncrementalModule", nil).modules.firstModule()
 	barInfo := ctx.moduleGroupFromName("MyBarModule", nil).modules.firstModule()
 
 	ctx.keyValueStoreCache.flush()
 
-	cacheKey, hash := calculateHashKey(ctx, incInfo, []proptools.Hash{barInfo.providersHash})
+	cacheKey, hash := calculateHashKey(ctx, incInfo, propertiesHash, []proptools.Hash{barInfo.providersHash})
 	cache, err := ctx.keyValueStoreCache.readModuleBuildAction(ctx.EncContext, &cacheKey)
 	if err != nil {
 		t.Fatalf("read failed with an error: %s", err)
@@ -357,9 +370,8 @@ func TestGlobChangeRestoreBuildActions(t *testing.T) {
 	}
 
 	// Verify that the GenerateBuildActions was rerun for the incremental module
-	incRerun := incInfo.logicModule.(*incrementalModule).GenerateBuildActionsCalled
-	if !incRerun {
-		t.Errorf("failed to rerun GenerateBuildActions when glob result changed: %t", incRerun)
+	if incInfo.incrementalRestored {
+		t.Errorf("failed to rerun GenerateBuildActions when glob result changed")
 	}
 }
 
@@ -671,8 +683,7 @@ func verifyOrderOnlyStringsCache(t *testing.T, ctx *Context, incInfo, barInfo *m
 
 	// Verify that the dedup-* order only strings used by MyIncrementalModule is
 	// cached along with its other cached values
-	cacheKey, _ := calculateHashKey(ctx, incInfo, []proptools.Hash{barInfo.providersHash})
-	cache, err := ctx.keyValueStoreCache.readModuleBuildAction(ctx.EncContext, &cacheKey)
+	cache, err := ctx.keyValueStoreCache.readModuleBuildAction(ctx.EncContext, incInfo.buildActionCacheKey)
 	if err != nil {
 		t.Fatalf("read failed with an error: %s", err)
 	}
