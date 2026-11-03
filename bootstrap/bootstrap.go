@@ -91,7 +91,7 @@ var (
 	// See comment on compile rule for why $toybox is explicitly prefixed.
 	link = pctx.StaticRule("link",
 		blueprint.RuleParams{
-			Command: "GOROOT='$goRoot' $linkCmd -o $out.tmp $libDirFlags $in && " +
+			Command: "GOROOT='$goRoot' $linkCmd $linkerFlags -o $out.tmp $libDirFlags $in && " +
 				"if $toybox cmp --quiet $out.tmp $out; then $toybox rm $out.tmp; else $toybox mv -f $out.tmp $out; fi",
 			CommandDeps: []string{"$linkCmd", "${toybox}"},
 			Description: "link $out",

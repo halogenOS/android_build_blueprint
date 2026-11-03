@@ -64,6 +64,14 @@ var (
 			return ""
 		}
 	})
+	linkerFlagsVariable = bootstrapVariable("linkerFlags", func(c BootstrapConfig) string {
+		if c.DebugCompilation() {
+			return ""
+		} else {
+			// -w: leave out the DWARF tables, only read by debuggers
+			return "-w"
+		}
+	})
 )
 
 type BootstrapConfig interface {
