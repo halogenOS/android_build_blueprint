@@ -13,6 +13,7 @@ bootstrap_go_package {
         "glob.go",
         "glob_cache.go",
         "glob_file_codec.go",
+        "known_dirs.go",
         "lists.go",
         "truncate_on_close.go",
     ],
