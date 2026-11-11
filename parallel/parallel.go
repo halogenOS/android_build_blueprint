@@ -16,11 +16,21 @@ import (
 // returns the error of the lowest failed index, or raises its panic again on the goroutine of the
 // caller, so the result does not depend on how the goroutines ran.
 func Run(n int, task func(i int) error) error {
+	return run(min(runtime.GOMAXPROCS(0), n), n, task)
+}
+
+// RunLimited is Run with at most limit tasks running at once, for tasks that each use a share of a
+// resource that only limit of them can use together.
+func RunLimited(limit, n int, task func(i int) error) error {
+	return run(min(runtime.GOMAXPROCS(0), limit, n), n, task)
+}
+
+func run(goroutines, n int, task func(i int) error) error {
 	var next atomic.Int64
 	var failure lowestFailure
 	failure.index.Store(int64(n))
 	var workers sync.WaitGroup
-	for range min(runtime.GOMAXPROCS(0), n) {
+	for range goroutines {
 		workers.Add(1)
 		go func() {
 			defer workers.Done()

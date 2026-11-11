@@ -276,7 +276,9 @@ func TestRecordStreamRestoresLinesOfCachedModules(t *testing.T) {
 			if _, errs := ctx.PrepareBuildActions(nil); len(errs) > 0 {
 				t.Fatalf("unexpected errors: %v", errs)
 			}
-			ctx.writeAllModuleActions(newNinjaWriter(bytes.NewBuffer(nil)), true, "test.ninja")
+			if err := ctx.writeAllModuleActions(newNinjaWriter(bytes.NewBuffer(nil)), true, "test.ninja"); err != nil {
+				t.Fatalf("could not write the module actions: %s", err)
+			}
 			cache.flush()
 
 			// Without the file, the second analysis has to write every line into it again.

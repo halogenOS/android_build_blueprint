@@ -15,7 +15,6 @@
 package blueprint
 
 import (
-	"bufio"
 	"bytes"
 	"cmp"
 	"context"
@@ -5429,8 +5428,11 @@ func (c *Context) VerifyProvidersWereUnchanged() []error {
 
 // WriteBuildFile writes the Ninja manifest text for the generated build
 // actions to w.  If this is called before PrepareBuildActions successfully
-// completes then ErrBuildActionsNotReady is returned.
-func (c *Context) WriteBuildFile(w StringWriterWriter, shardNinja bool, ninjaFileName string) error {
+// completes then ErrBuildActionsNotReady is returned. With
+// moduleNinjaFilesPerGroup, the module actions go into one ninja file per group
+// of source directories below ModuleNinjaDir(ninjaFileName), and w includes
+// them.
+func (c *Context) WriteBuildFile(w StringWriterWriter, moduleNinjaFilesPerGroup bool, ninjaFileName string) error {
 	var err error
 	pprof.Do(c.Context, pprof.Labels("blueprint", "WriteBuildFile"), func(ctx context.Context) {
 		if !c.buildActionsReady {
@@ -5470,7 +5472,7 @@ func (c *Context) WriteBuildFile(w StringWriterWriter, shardNinja bool, ninjaFil
 			return
 		}
 
-		if err = c.writeAllModuleActions(nw, shardNinja, ninjaFileName); err != nil {
+		if err = c.writeAllModuleActions(nw, moduleNinjaFilesPerGroup, ninjaFileName); err != nil {
 			return
 		}
 
@@ -5714,22 +5716,7 @@ func moduleLess(iMod, jMod *moduleInfo, nameInterface NameInterface) bool {
 	}
 }
 
-func GetNinjaShardFiles(ninjaFile string) []string {
-	suffix := ".ninja"
-	if !strings.HasSuffix(ninjaFile, suffix) {
-		panic(fmt.Errorf("ninja file name in wrong format : %s", ninjaFile))
-	}
-	base := strings.TrimSuffix(ninjaFile, suffix)
-	ninjaShardCnt := 10
-	fileNames := make([]string, ninjaShardCnt)
-
-	for i := 0; i < ninjaShardCnt; i++ {
-		fileNames[i] = fmt.Sprintf("%s.%d%s", base, i, suffix)
-	}
-	return fileNames
-}
-
-func (c *Context) writeAllModuleActions(nw *ninjaWriter, shardNinja bool, ninjaFileName string) error {
+func (c *Context) writeAllModuleActions(nw *ninjaWriter, moduleNinjaFilesPerGroup bool, ninjaFileName string) error {
 	c.BeginEvent("modules")
 	defer c.EndEvent("modules")
 
@@ -5769,47 +5756,12 @@ func (c *Context) writeAllModuleActions(nw *ninjaWriter, shardNinja bool, ninjaF
 		return err
 	}
 
-	if shardNinja {
-		var wg sync.WaitGroup
-		errorCh := make(chan error)
-		files := GetNinjaShardFiles(ninjaFileName)
-		shardedModules := proptools.ShardByCount(modules, len(files))
-		for i, batchModules := range shardedModules {
-			file := files[i]
-			wg.Add(1)
-			go func(file string, batchModules []*moduleInfo) {
-				defer wg.Done()
-				f, err := pathtools.OpenWithTruncateOnClose(c.fs, JoinPath(c.SrcDir(), file))
-				if err != nil {
-					errorCh <- fmt.Errorf("error opening Ninja file shard: %s", err)
-					return
-				}
-				defer func() {
-					err := f.Close()
-					if err != nil {
-						errorCh <- err
-					}
-				}()
-				buf := bufio.NewWriterSize(f, 16*1024*1024)
-				defer func() {
-					err := buf.Flush()
-					if err != nil {
-						errorCh <- err
-					}
-				}()
-				writer := newNinjaWriter(buf)
-				err = c.writeIncrementalModules(batchModules, writer)
-				if err != nil {
-					errorCh <- err
-				}
-			}(file, batchModules)
-			nw.Subninja(file)
-		}
-
+	if moduleNinjaFilesPerGroup {
+		var cacheWrites sync.WaitGroup
 		if c.GetIncrementalEnabled() {
-			wg.Add(1)
+			cacheWrites.Add(1)
 			go func() {
-				defer wg.Done()
+				defer cacheWrites.Done()
 				parallelVisitSimple(slices.Values(modules), parallelVisitLimit,
 					func(m *moduleInfo, _ int) []error {
 						if !m.incrementalRestored && m.buildActionCacheKey != nil {
@@ -5820,23 +5772,13 @@ func (c *Context) writeAllModuleActions(nw *ninjaWriter, shardNinja bool, ninjaF
 			}()
 		}
 
-		go func() {
-			wg.Wait()
-			close(errorCh)
-		}()
-
 		if c.incrementalDebugFile != "" {
 			c.WriteIncrementalDebugInfo(c.incrementalDebugFile, modules)
 		}
 
-		var errors []error
-		for newErrors := range errorCh {
-			errors = append(errors, newErrors)
-		}
-		if len(errors) > 0 {
-			return proptools.MergeErrors(errors)
-		}
-		return nil
+		err := c.writeModuleNinjaFiles(nw, modules, ModuleNinjaDir(ninjaFileName))
+		cacheWrites.Wait()
+		return err
 	} else {
 		return c.writeModuleAction(modules, nw)
 	}
@@ -5883,22 +5825,33 @@ func parallelVisitSimple(moduleIter iter.Seq[*moduleInfo], limit int, visit func
 	}
 	return errors
 }
-func (c *Context) writeIncrementalModules(modules []*moduleInfo, baseWriter *ninjaWriter) error {
-	// Use a sync.Pool to reuse buffers and reduce memory allocations.
-	bufferPool := sync.Pool{
-		New: func() any {
-			// Pre-allocate a reasonably sized buffer for each new writer.
-			return bytes.NewBuffer(make([]byte, 0, 128*1024))
-		},
-	}
-	headerBufPool := sync.Pool{New: func() any { return new(bytes.Buffer) }}
 
+// moduleTextBuffers are the buffers that writeIncrementalModules generates the text of modules
+// into. One set is shared by all calls, so that every call reuses the buffers of earlier ones.
+type moduleTextBuffers struct {
+	text   sync.Pool
+	header sync.Pool
+}
+
+func newModuleTextBuffers() *moduleTextBuffers {
+	return &moduleTextBuffers{
+		text: sync.Pool{
+			New: func() any {
+				// Pre-allocate a reasonably sized buffer for each new writer.
+				return bytes.NewBuffer(make([]byte, 0, 128*1024))
+			},
+		},
+		header: sync.Pool{New: func() any { return new(bytes.Buffer) }},
+	}
+}
+
+func (c *Context) writeIncrementalModules(modules []*moduleInfo, w io.Writer, buffers *moduleTextBuffers) error {
 	writeSignals := make([]chan struct{}, len(modules))
 	for i := range writeSignals {
 		writeSignals[i] = make(chan struct{})
 	}
 
-	errs := parallelVisitSimple(slices.Values(modules), parallelVisitLimit, func(m *moduleInfo, idx int) []error {
+	errs := parallelVisitSimple(slices.Values(modules), min(parallelVisitLimit, len(modules)), func(m *moduleInfo, idx int) []error {
 		var moduleBytes []byte
 		var err error
 
@@ -5907,13 +5860,13 @@ func (c *Context) writeIncrementalModules(modules []*moduleInfo, baseWriter *nin
 			moduleBytes, err = c.keyValueStoreCache.readNinjaStatements(m.buildActionCacheKey)
 		} else {
 			// Generate statements for dirty modules.
-			inMemoryWriter := bufferPool.Get().(*bytes.Buffer)
+			inMemoryWriter := buffers.text.Get().(*bytes.Buffer)
 			inMemoryWriter.Reset()
-			defer bufferPool.Put(inMemoryWriter)
+			defer buffers.text.Put(inMemoryWriter)
 
-			headerBuf := headerBufPool.Get().(*bytes.Buffer)
+			headerBuf := buffers.header.Get().(*bytes.Buffer)
 			headerBuf.Reset()
-			defer headerBufPool.Put(headerBuf)
+			defer buffers.header.Put(headerBuf)
 
 			mWriter := newNinjaWriter(inMemoryWriter)
 			err = c.writeOneModuleAction(m, mWriter, headerBuf)
@@ -5934,7 +5887,7 @@ func (c *Context) writeIncrementalModules(modules []*moduleInfo, baseWriter *nin
 		}
 
 		if err == nil {
-			baseWriter.writer.Write(moduleBytes)
+			_, err = w.Write(moduleBytes)
 		}
 
 		// Signal the next thread that it's clear to write.

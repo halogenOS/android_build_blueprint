@@ -16,6 +16,7 @@ package blueprint
 
 import (
 	"bytes"
+	"io"
 	"reflect"
 	"slices"
 	"strings"
@@ -271,7 +272,9 @@ func TestCacheBuildActions(t *testing.T) {
 
 	buf := bytes.NewBuffer(nil)
 	w := newNinjaWriter(buf)
-	ctx.writeAllModuleActions(w, true, "test.ninja")
+	if err := ctx.writeAllModuleActions(w, true, "test.ninja"); err != nil {
+		t.Fatalf("could not write the module actions: %s", err)
+	}
 
 	barInfo := ctx.moduleGroupFromName("MyBarModule", nil).modules.firstModule()
 
@@ -389,28 +392,33 @@ func TestSkipNinjaForCacheHit(t *testing.T) {
 
 	buf := bytes.NewBuffer(nil)
 	w := newNinjaWriter(buf)
-	ctx.writeAllModuleActions(w, true, "test.ninja")
+	if err := ctx.writeAllModuleActions(w, true, "test.ninja"); err != nil {
+		t.Fatalf("could not write the module actions: %s", err)
+	}
 	// Verify that soong updated the ninja file for the bar module and skipped the
 	// ninja file writing of the incremental module
-	file, err := ctx.fs.Open("test.0.ninja")
-	if err != nil {
-		t.Errorf("no ninja file for MyBarModule")
+	content := readModuleNinjaFile(t, ctx, "test.ninja")
+	if !strings.Contains(content, "build MyBarModule_phony_output: phony") {
+		t.Errorf("ninja file doesn't have build statements for MyBarModule: %s", content)
 	}
-	content := make([]byte, 1024)
-	file.Read(content)
-	if !strings.Contains(string(content), "build MyBarModule_phony_output: phony") {
-		t.Errorf("ninja file doesn't have build statements for MyBarModule: %s", string(content))
+	if !strings.Contains(content, incrementalModuleNinja) {
+		t.Errorf("ninja file doesn't have build statements for MyIncrementalModule: %s", content)
 	}
+}
 
-	file, err = ctx.fs.Open("test.2.ninja")
+// readModuleNinjaFile returns the content of the ninja file written by writeAllModuleActions for the
+// modules of the top source directory next to ninjaFile.
+func readModuleNinjaFile(t *testing.T, ctx *Context, ninjaFile string) string {
+	file, err := ctx.fs.Open(moduleNinjaFile(ModuleNinjaDir(ninjaFile), "."))
 	if err != nil {
-		t.Errorf("no ninja file for MyIncrementalModule")
+		t.Fatalf("could not open the ninja file of the modules of Android.bp: %s", err)
 	}
-	content = make([]byte, 1024)
-	file.Read(content)
-	if !strings.Contains(string(content), incrementalModuleNinja) {
-		t.Errorf("ninja file doesn't have build statements for MyIncrementalModule: %s", string(content))
+	defer file.Close()
+	content, err := io.ReadAll(file)
+	if err != nil {
+		t.Fatalf("could not read the ninja file of the modules of Android.bp: %s", err)
 	}
+	return string(content)
 }
 
 func TestNotSkipNinjaForCacheMiss(t *testing.T) {
@@ -428,27 +436,17 @@ func TestNotSkipNinjaForCacheMiss(t *testing.T) {
 
 	buf := bytes.NewBuffer(nil)
 	w := newNinjaWriter(buf)
-	ctx.writeAllModuleActions(w, true, "test.ninja")
+	if err := ctx.writeAllModuleActions(w, true, "test.ninja"); err != nil {
+		t.Fatalf("could not write the module actions: %s", err)
+	}
 	// Verify that soong updated the ninja files for both the bar module and the
 	// incremental module
-	file, err := ctx.fs.Open("test.0.ninja")
-	if err != nil {
-		t.Errorf("no ninja file for MyBarModule")
+	content := readModuleNinjaFile(t, ctx, "test.ninja")
+	if !strings.Contains(content, "build MyBarModule_phony_output: phony") {
+		t.Errorf("ninja file doesn't have build statements for MyBarModule: %s", content)
 	}
-	content := make([]byte, 1024)
-	file.Read(content)
-	if !strings.Contains(string(content), "build MyBarModule_phony_output: phony") {
-		t.Errorf("ninja file doesn't have build statements for MyBarModule: %s", string(content))
-	}
-
-	file, err = ctx.fs.Open("test.2.ninja")
-	if err != nil {
-		t.Errorf("no ninja file for MyIncrementalModule")
-	}
-	content = make([]byte, 1024)
-	file.Read(content)
-	if !strings.Contains(string(content), "build MyIncrementalModule_phony_output: phony") {
-		t.Errorf("ninja file doesn't have build statements for MyIncrementalModule: %s", string(content))
+	if !strings.Contains(content, "build MyIncrementalModule_phony_output: phony") {
+		t.Errorf("ninja file doesn't have build statements for MyIncrementalModule: %s", content)
 	}
 }
 
@@ -469,7 +467,9 @@ func TestOrderOnlyStringsCaching(t *testing.T) {
 
 	buf := bytes.NewBuffer(nil)
 	w := newNinjaWriter(buf)
-	ctx.writeAllModuleActions(w, true, "test.ninja")
+	if err := ctx.writeAllModuleActions(w, true, "test.ninja"); err != nil {
+		t.Fatalf("could not write the module actions: %s", err)
+	}
 
 	ctx.keyValueStoreCache.flush()
 
@@ -502,7 +502,9 @@ func TestOrderOnlyStringsRestoring(t *testing.T) {
 
 	buf := bytes.NewBuffer(nil)
 	w := newNinjaWriter(buf)
-	ctx.writeAllModuleActions(w, true, "test.ninja")
+	if err := ctx.writeAllModuleActions(w, true, "test.ninja"); err != nil {
+		t.Fatalf("could not write the module actions: %s", err)
+	}
 
 	ctx.keyValueStoreCache.flush()
 
@@ -560,7 +562,9 @@ func TestOrderOnlyStringsValidWhenOnlyRestoredModuleUseIt(t *testing.T) {
 
 	buf := bytes.NewBuffer(nil)
 	w := newNinjaWriter(buf)
-	ctx.writeAllModuleActions(w, true, "test.ninja")
+	if err := ctx.writeAllModuleActions(w, true, "test.ninja"); err != nil {
+		t.Fatalf("could not write the module actions: %s", err)
+	}
 
 	ctx.keyValueStoreCache.flush()
 
@@ -605,7 +609,9 @@ func TestCachedModuleRemoved(t *testing.T) {
 
 	buf := bytes.NewBuffer(nil)
 	w := newNinjaWriter(buf)
-	ctx.writeAllModuleActions(w, true, "test.ninja")
+	if err := ctx.writeAllModuleActions(w, true, "test.ninja"); err != nil {
+		t.Fatalf("could not write the module actions: %s", err)
+	}
 
 	// Verify dedup-d479e9a8133ff998 is no longer written to the common ninja file
 	// because MyIncrementalModule was removed so only MyBarModule still use it.
@@ -641,7 +647,9 @@ func TestSharedOrderOnlyStringsRestoringNoDuplicates(t *testing.T) {
 
 	buf := bytes.NewBuffer(nil)
 	w := newNinjaWriter(buf)
-	ctx.writeAllModuleActions(w, true, "test.ninja")
+	if err := ctx.writeAllModuleActions(w, true, "test.ninja"); err != nil {
+		t.Fatalf("could not write the module actions: %s", err)
+	}
 
 	ctx.keyValueStoreCache.flush()
 
@@ -1049,7 +1057,9 @@ func TestIncrementalTransitiveDependencies(t *testing.T) {
 
 	buf := bytes.NewBuffer(nil)
 	w := newNinjaWriter(buf)
-	ctx.writeAllModuleActions(w, true, "test.ninja")
+	if err := ctx.writeAllModuleActions(w, true, "test.ninja"); err != nil {
+		t.Fatalf("could not write the module actions: %s", err)
+	}
 
 	top := ctx.moduleGroupFromName("top", nil).modules.firstModule().logicModule.(*incrementalTransitiveModule)
 

@@ -62,6 +62,7 @@ bootstrap_go_package {
         "live_tracker.go",
         "mangle.go",
         "module_ctx.go",
+        "module_ninja_files.go",
         "name_interface.go",
         "ninja_defs.go",
         "ninja_strings.go",

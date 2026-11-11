@@ -2,7 +2,6 @@ package proptools
 
 import (
 	"errors"
-	"math"
 	"strings"
 )
 
@@ -20,10 +19,6 @@ func ShardBySize[T ~[]E, E any](toShard T, shardSize int) []T {
 		ret = append(ret, toShard)
 	}
 	return ret
-}
-
-func ShardByCount[T ~[]E, E any](toShard T, shardCount int) []T {
-	return ShardBySize(toShard, int(math.Ceil(float64(len(toShard))/float64(shardCount))))
 }
 
 // MergeErrors merges a list of errors into a single error.

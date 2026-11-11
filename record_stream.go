@@ -22,9 +22,9 @@ import (
 
 //go:generate go run ./gobtools/codegen
 
-// recordStreamBufferSize is the size of the buffers between the lines of a record stream and its
-// files, so a stream uses at most this much memory for each file.
-const recordStreamBufferSize = 1024 * 1024
+// fileBufferSize is the size of the buffer between generated text and the file that it is written
+// into or read from, so each open file uses at most this much memory for its buffer.
+const fileBufferSize = 1024 * 1024
 
 // A recordStream is a file that modules write lines into while they generate their build actions.
 type recordStream struct {
@@ -136,7 +136,7 @@ func (s *recordStream) open(fs pathtools.FileSystem) error {
 		return fmt.Errorf("could not open record stream %s: %w", s.path, err)
 	}
 	s.file = file
-	s.writer = bufio.NewWriterSize(file, recordStreamBufferSize)
+	s.writer = bufio.NewWriterSize(file, fileBufferSize)
 	s.writeErr = nil
 	s.digest = lineDigest{}
 	s.write(s.header)
@@ -218,7 +218,7 @@ func (s *recordStream) fileHasSameLines(fs pathtools.FileSystem) (bool, error) {
 		return false, fmt.Errorf("could not open record stream %s: %w", s.path, err)
 	}
 	defer file.Close()
-	reader := bufio.NewReaderSize(file, recordStreamBufferSize)
+	reader := bufio.NewReaderSize(file, fileBufferSize)
 	var digest lineDigest
 	for {
 		line, err := reader.ReadBytes('\n')
