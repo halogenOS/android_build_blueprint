@@ -333,7 +333,8 @@ func HasGlob(in []string) bool {
 // WriteFileIfChanged wraps ioutil.WriteFile, but only writes the file if
 // the files does not already exist with identical contents.  This can be used
 // along with ninja restat rules to skip rebuilding downstream rules if no
-// changes were made by a rule.
+// changes were made by a rule. For content too large to have in memory twice, use
+// OpenWithReplaceIfChanged.
 func WriteFileIfChanged(filename string, data []byte, perm os.FileMode) error {
 	var isChanged bool
 

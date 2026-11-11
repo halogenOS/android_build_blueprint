@@ -14,7 +14,9 @@ bootstrap_go_package {
         "glob_cache.go",
         "glob_file_codec.go",
         "known_dirs.go",
+        "list_files.go",
         "lists.go",
+        "replace_if_changed.go",
         "truncate_on_close.go",
     ],
     testSrcs: [
