@@ -154,15 +154,6 @@ func RunBlueprint(args Args, stopBefore StopBefore, ctx *blueprint.Context, conf
 		}
 	}
 
-	if ctx.GetIncrementalAnalysis() {
-		ctx.BeginEvent("restore_build_actions")
-		err := ctx.RestoreAllBuildActions(config.(BootstrapConfig).SoongOutDir())
-		ctx.EndEvent("restore_build_actions")
-		if err != nil {
-			return nil, colorizeErrs([]error{err})
-		}
-	}
-
 	if args.ModuleDebugFile != "" {
 		finishFunc := ctx.InitializeModuleDebugInfoCollection(args.ModuleDebugFile)
 		defer finishFunc()
@@ -218,7 +209,7 @@ func RunBlueprint(args Args, stopBefore StopBefore, ctx *blueprint.Context, conf
 	// TODO(b/357140398): parallelize this with other ninja file writing work.
 	if ctx.GetIncrementalEnabled() {
 		ctx.BeginEvent("cache_build_actions")
-		err := ctx.CacheAllBuildActions(config.(BootstrapConfig).SoongOutDir())
+		err := ctx.CloseBuildActionsCache()
 		ctx.EndEvent("cache_build_actions")
 		if err != nil {
 			return nil, fmt.Errorf("error cache build actions: %s", err)

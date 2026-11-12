@@ -146,6 +146,22 @@ func (m *moduleInfo) restoreModuleBuildActions(ctx *Context) bool {
 		}
 	}
 
+	var dedupOrderOnlyStrings []stringList
+	for _, str := range data.OrderOnlyStrings {
+		if !strings.HasPrefix(str, "dedup-") {
+			continue
+		}
+		deps, found, err := ctx.keyValueStoreCache.readOrderOnlyStrings(ctx.EncContext, str)
+		if err != nil {
+			panic(newPanicErrorf(err, "failed to read the cached order-only dependencies of module %s", m.Name()))
+		}
+		if !found {
+			// Don't restore, the cached order-only dependencies are lost.
+			return false
+		}
+		dedupOrderOnlyStrings = append(dedupOrderOnlyStrings, deps)
+	}
+
 	// Restore the module from the cache.
 	if m.providerInitialValueHashes == nil {
 		m.providerInitialValueHashes = make([]proptools.Hash, len(providerRegistry))
@@ -163,14 +179,7 @@ func (m *moduleInfo) restoreModuleBuildActions(ctx *Context) bool {
 	}
 
 	m.orderOnlyStrings = data.OrderOnlyStrings
-	for _, str := range data.OrderOnlyStrings {
-		if !strings.HasPrefix(str, "dedup-") {
-			continue
-		}
-		orderOnlyStrings, ok := ctx.orderOnlyStringsCache[str]
-		if !ok {
-			panic(fmt.Errorf("no cached value found for order only dep: %s", str))
-		}
+	for _, orderOnlyStrings := range dedupOrderOnlyStrings {
 		ctx.updateOrderOnlyStringsInfo(uniquelist.Make(orderOnlyStrings),
 			orderOnlyStringsInfo{dedup: true, incremental: true},
 			func(info *orderOnlyStringsInfo) { info.dedup, info.incremental = true, true })

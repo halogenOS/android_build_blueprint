@@ -1176,7 +1176,7 @@ func TestDeduplicateOrderOnlyDeps(t *testing.T) {
 			for module := range ctx.iterateAllVariants() {
 				modules = append(modules, module)
 			}
-			actualPhonys := ctx.deduplicateOrderOnlyDeps(modules)
+			actualPhonys, _ := ctx.deduplicateOrderOnlyDeps(modules)
 			if len(actualPhonys.variables) != 0 {
 				t.Errorf("No variables expected but found %v", actualPhonys.variables)
 			}

@@ -41,6 +41,7 @@ const referencesDbName = "references.db"
 const ninjaDbName = "ninja.db"
 const recordsDbName = "records.db"
 const valuesReadDbName = "values_read.db"
+const orderOnlyStringsDbName = "order_only_strings.db"
 
 var IncrementalInfoDbNames = []string{
 	moduleActionsDbName,
@@ -50,6 +51,7 @@ var IncrementalInfoDbNames = []string{
 	ninjaDbName,
 	recordsDbName,
 	valuesReadDbName,
+	orderOnlyStringsDbName,
 }
 
 // @auto-generate: gob
@@ -113,11 +115,17 @@ type KeyValueStoreCache struct {
 	// valuesReadDb stores, for each singleton that always runs, the hashes of the provider values
 	// read by it in the last analysis.
 	valuesReadDb dbtools.KeyValueStore
+	// orderOnlyStringsDb stores the order-only dependencies behind each dedup phony used by a cached
+	// module, under the name of the phony.
+	orderOnlyStringsDb dbtools.KeyValueStore
 
 	// storedProviderHashes contains the hash of every provider value stored or checked in this run.
 	storedProviderHashes syncmap.SyncMap[proptools.Hash, struct{}]
 	providerWrites       backgroundTasks
 	cachedProviderHashes syncmap.SyncMap[proptools.Hash, CachedProvider]
+	// decodedOrderOnlyStrings contains the order-only dependencies read in this run, keyed by the
+	// name of the dedup phony.
+	decodedOrderOnlyStrings syncmap.SyncMap[string, stringList]
 }
 
 var bufferPool = pool.New[bytes.Buffer]()
@@ -130,6 +138,7 @@ func (b *KeyValueStoreCache) openForTests() error {
 	b.ninjaDb = &dbtools.InMemKeyValueStore{}
 	b.recordsDb = &dbtools.InMemKeyValueStore{}
 	b.valuesReadDb = &dbtools.InMemKeyValueStore{}
+	b.orderOnlyStringsDb = &dbtools.InMemKeyValueStore{}
 	return nil
 }
 
@@ -142,6 +151,7 @@ func (b *KeyValueStoreCache) open(dbPath string) error {
 		openDb(dbPath, ninjaDbName, &b.ninjaDb),
 		openDb(dbPath, recordsDbName, &b.recordsDb),
 		openDb(dbPath, valuesReadDbName, &b.valuesReadDb),
+		openDb(dbPath, orderOnlyStringsDbName, &b.orderOnlyStringsDb),
 	)
 }
 
@@ -175,6 +185,9 @@ func (b *KeyValueStoreCache) flush() error {
 func (b *KeyValueStoreCache) close() error {
 	return errors.Join(
 		b.flush(),
+		// Closing writes a database to disk. The order-only dependencies are written before the
+		// module actions that refer to them.
+		b.orderOnlyStringsDb.Close(),
 		b.moduleActionsDb.Close(),
 		b.singletonActionsDb.Close(),
 		b.providerDb.Close(),
@@ -195,7 +208,8 @@ func (b *KeyValueStoreCache) reset(c *Context, dbPath string) error {
 		c.fs.Remove(filepath.Join(dbPath, referencesDbName)),
 		c.fs.Remove(filepath.Join(dbPath, ninjaDbName)),
 		c.fs.Remove(filepath.Join(dbPath, recordsDbName)),
-		c.fs.Remove(filepath.Join(dbPath, valuesReadDbName)))
+		c.fs.Remove(filepath.Join(dbPath, valuesReadDbName)),
+		c.fs.Remove(filepath.Join(dbPath, orderOnlyStringsDbName)))
 }
 
 func (b *KeyValueStoreCache) readModuleBuildAction(ctx gobtools.EncContext, key *DataCacheKey) (*ModuleActionCachedData, error) {
@@ -298,6 +312,50 @@ func valuesReadKey(singleton string) []byte {
 	return (&DataCacheKey{Id: singleton}).bytes()
 }
 
+// readOrderOnlyStrings returns the order-only dependencies stored for the dedup phony, and false
+// if none are stored. Many modules share one phony. A list read once is stored in memory for the
+// later readers.
+func (b *KeyValueStoreCache) readOrderOnlyStrings(ctx gobtools.EncContext, phony string) (stringList, bool, error) {
+	if deps, ok := b.decodedOrderOnlyStrings.Load(phony); ok {
+		return deps, true, nil
+	}
+	var deps stringList
+	found, err := read(ctx, b.orderOnlyStringsDb, orderOnlyStringsKey(phony), &deps)
+	if err != nil {
+		return nil, false, fmt.Errorf("could not read the order-only dependencies of %s: %w", phony, err)
+	}
+	if !found {
+		return nil, false, nil
+	}
+	// If another goroutine decoded the list at the same time, the list stored first is used, so that
+	// every reader gets the same list.
+	deps, _ = b.decodedOrderOnlyStrings.LoadOrStore(phony, deps)
+	return deps, true, nil
+}
+
+// writeOrderOnlyStrings stores the order-only dependencies behind the dedup phony, unless an
+// earlier run stored them. The name of the phony is a hash of its dependencies. Another list is
+// stored under the same name only when two lists get the same hash. The list stored first is then
+// used.
+func (b *KeyValueStoreCache) writeOrderOnlyStrings(ctx gobtools.EncContext, phony string, deps stringList) error {
+	key := orderOnlyStringsKey(phony)
+	stored, err := b.orderOnlyStringsDb.Has(key)
+	if err != nil {
+		return fmt.Errorf("could not look up the order-only dependencies of %s: %w", phony, err)
+	}
+	if stored {
+		return nil
+	}
+	if err := b.write(ctx, b.orderOnlyStringsDb, key, deps); err != nil {
+		return fmt.Errorf("could not store the order-only dependencies of %s: %w", phony, err)
+	}
+	return nil
+}
+
+func orderOnlyStringsKey(phony string) []byte {
+	return (&DataCacheKey{Id: phony}).bytes()
+}
+
 func read(ctx gobtools.EncContext, db dbtools.KeyValueStore, key []byte, ret gobtools.CustomDec) (bool, error) {
 	v, err := db.Get(key)
 	if err != nil {
@@ -368,6 +426,3 @@ func (b *KeyValueStoreCache) write(ctx gobtools.EncContext, db dbtools.KeyValueS
 	}
 	return db.Put(key, buf.Bytes())
 }
-
-// @auto-generate: gob
-type OrderOnlyStringsCache map[string][]string

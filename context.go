@@ -62,7 +62,6 @@ const MockModuleListFile = "bplist"
 const OutFilePermissions = 0666
 
 const BuildActionsCacheFile = "build_actions.gob"
-const OrderOnlyStringsCacheFile = "order_only_strings.gob"
 
 // sandboxConfig is an interface for config objects that can report if the
 // build is action sandboxed.
@@ -237,7 +236,6 @@ type Context struct {
 
 	keyValueStoreCache      *KeyValueStoreCache
 	buildActionsToCacheLock sync.Mutex
-	orderOnlyStringsCache   OrderOnlyStringsCache
 	orderOnlyStrings        syncmap.SyncMap[uniquelist.UniqueList[string], *orderOnlyStringsInfo]
 	incrementalDebugFile    string
 	EncContext              gobtools.EncContext
@@ -1048,19 +1046,18 @@ type mutatorInfo struct {
 func newContext() *Context {
 	eventHandler := metrics.EventHandler{}
 	c := &Context{
-		Context:               context.Background(),
-		EventHandler:          &eventHandler,
-		moduleFactories:       make(map[string]ModuleFactory),
-		nameInterface:         NewSimpleNameInterface(),
-		includeTags:           &IncludeTags{},
-		sourceRootDirs:        &SourceRootDirs{},
-		outDir:                nil,
-		requiredNinjaMajor:    1,
-		requiredNinjaMinor:    7,
-		requiredNinjaMicro:    0,
-		orderOnlyStringsCache: make(OrderOnlyStringsCache),
-		orderOnlyStrings:      syncmap.SyncMap[uniquelist.UniqueList[string], *orderOnlyStringsInfo]{},
-		recordStreams:         make(map[string]*recordStream),
+		Context:            context.Background(),
+		EventHandler:       &eventHandler,
+		moduleFactories:    make(map[string]ModuleFactory),
+		nameInterface:      NewSimpleNameInterface(),
+		includeTags:        &IncludeTags{},
+		sourceRootDirs:     &SourceRootDirs{},
+		outDir:             nil,
+		requiredNinjaMajor: 1,
+		requiredNinjaMinor: 7,
+		requiredNinjaMicro: 0,
+		orderOnlyStrings:   syncmap.SyncMap[uniquelist.UniqueList[string], *orderOnlyStringsInfo]{},
+		recordStreams:      make(map[string]*recordStream),
 	}
 	c.SetFs(pathtools.OsFs)
 	return c
@@ -1231,51 +1228,10 @@ func (c *Context) SetSplitAllVariants(s bool) {
 	c.splitAllVariants = s
 }
 
-func (c *Context) CacheAllBuildActions(soongOutDir string) error {
-	if err := cacheEncData(c, soongOutDir, OrderOnlyStringsCacheFile, &c.orderOnlyStringsCache); err != nil {
-		return err
-	}
+// CloseBuildActionsCache waits until the results produced by the analysis are stored in the cache.
+// It then closes the cache.
+func (c *Context) CloseBuildActionsCache() error {
 	return c.keyValueStoreCache.close()
-}
-
-func cacheEncData(ctx *Context, soongOutDir string, fileName string, data gobtools.CustomEnc) error {
-	buf := new(bytes.Buffer)
-	if err := data.Encode(ctx.EncContext, buf); err != nil {
-		return err
-	}
-	return writeToCache(ctx, soongOutDir, fileName, buf)
-}
-
-func writeToCache(ctx *Context, soongOutDir string, fileName string, buf *bytes.Buffer) error {
-	file, err := pathtools.OpenWithTruncateOnClose(ctx.fs, filepath.Join(JoinPath(ctx.SrcDir(), soongOutDir), fileName))
-	if err != nil {
-		return err
-	}
-	defer file.Close()
-
-	_, err = file.Write(buf.Bytes())
-	return err
-}
-
-func (c *Context) RestoreAllBuildActions(soongOutDir string) error {
-	return restoreEncData(c, soongOutDir, OrderOnlyStringsCacheFile, &c.orderOnlyStringsCache)
-}
-
-func restoreEncData(ctx *Context, soongOutDir string, fileName string, data gobtools.CustomDec) error {
-	if stream, err := restoreFromCache(ctx, soongOutDir, fileName); err == nil && stream != nil {
-		return data.Decode(ctx.EncContext, bytes.NewReader(stream))
-	} else {
-		return err
-	}
-}
-
-func restoreFromCache(ctx *Context, soongOutDir string, fileName string) ([]byte, error) {
-	file := filepath.Join(JoinPath(ctx.SrcDir(), soongOutDir), fileName)
-	if _, err := os.Stat(file); os.IsNotExist(err) {
-		return nil, nil
-	}
-
-	return os.ReadFile(file)
 }
 
 func (c *Context) SetSrcDir(path string) {
@@ -3476,10 +3432,9 @@ func (c *Context) PrepareBuildActions(config interface{}) (deps []string, errs [
 			if c.keyValueStoreCache == nil {
 				c.keyValueStoreCache = &KeyValueStoreCache{}
 				dbPath := JoinPath(c.SrcDir(), c.IncrementalDBDir())
-				// Remove gob files and all the cached data from the key-value store for a full build.
+				// Remove all the cached data from the key-value store for a full build.
 				if !c.GetIncrementalAnalysis() {
-					err := errors.Join(c.keyValueStoreCache.reset(c, dbPath), c.fs.Remove(filepath.Join(dbPath, OrderOnlyStringsCacheFile)))
-					if err != nil {
+					if err := c.keyValueStoreCache.reset(c, dbPath); err != nil {
 						panic(fmt.Errorf("error resetting incremental db: %w", err))
 					}
 				}
@@ -5743,7 +5698,12 @@ func (c *Context) writeAllModuleActions(nw *ninjaWriter, moduleNinjaFilesPerGrou
 
 	slices.SortFunc(modules, cachedNameModuleLess)
 
-	phonys := c.deduplicateOrderOnlyDeps(modules)
+	phonys, cachedPhonys := c.deduplicateOrderOnlyDeps(modules)
+	if c.GetIncrementalEnabled() {
+		if err := c.cacheOrderOnlyStrings(cachedPhonys); err != nil {
+			return err
+		}
+	}
 
 	c.EventHandler.Do("sort_phony_builddefs", func() {
 		// sorting for determinism, the phony output names are stable
@@ -6071,15 +6031,13 @@ func keyForPhonyCandidate(stringDeps []string) uint64 {
 // deduplicateOrderOnlyDeps searches for common sets of order-only dependencies across all
 // buildDef instances in the provided moduleInfo instances. Each such
 // common set forms a new buildDef representing a phony output that then becomes
-// the sole order-only dependency of those buildDef instances
-func (c *Context) deduplicateOrderOnlyDeps(modules []*moduleInfo) *localBuildActions {
+// the sole order-only dependency of those buildDef instances. It also returns the phony buildDef
+// instances used by cached modules.
+func (c *Context) deduplicateOrderOnlyDeps(modules []*moduleInfo) (*localBuildActions, []*buildDef) {
 	c.BeginEvent("deduplicate_order_only_deps")
 	defer c.EndEvent("deduplicate_order_only_deps")
 
-	var phonys []*buildDef
-	if c.orderOnlyStringsCache == nil {
-		c.orderOnlyStringsCache = make(OrderOnlyStringsCache)
-	}
+	var phonys, cachedPhonys []*buildDef
 	c.orderOnlyStrings.Range(func(key uniquelist.UniqueList[string], info *orderOnlyStringsInfo) bool {
 		if info.dedup {
 			dedup := fmt.Sprintf("dedup-%x", keyForPhonyCandidate(key.ToSlice()))
@@ -6091,7 +6049,7 @@ func (c *Context) deduplicateOrderOnlyDeps(modules []*moduleInfo) *localBuildAct
 			info.dedupName = dedup
 			phonys = append(phonys, phony)
 			if info.incremental {
-				c.orderOnlyStringsCache[phony.OutputStrings[0]] = phony.InputStrings
+				cachedPhonys = append(cachedPhonys, phony)
 			}
 		}
 		return true
@@ -6110,7 +6068,22 @@ func (c *Context) deduplicateOrderOnlyDeps(modules []*moduleInfo) *localBuildAct
 			return false
 		})
 
-	return &localBuildActions{buildDefs: phonys}
+	return &localBuildActions{buildDefs: phonys}, cachedPhonys
+}
+
+// cacheOrderOnlyStrings stores the order-only dependencies behind each dedup phony used by a cached
+// module, so that an analysis restoring the module can write the phony again.
+func (c *Context) cacheOrderOnlyStrings(cachedPhonys []*buildDef) error {
+	c.BeginEvent("cache_order_only_strings")
+	defer c.EndEvent("cache_order_only_strings")
+
+	for _, phony := range cachedPhonys {
+		err := c.keyValueStoreCache.writeOrderOnlyStrings(c.EncContext, phony.OutputStrings[0], phony.InputStrings)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (c *Context) writeLocalBuildActions(nw *ninjaWriter,

@@ -473,7 +473,7 @@ func TestOrderOnlyStringsCaching(t *testing.T) {
 
 	ctx.keyValueStoreCache.flush()
 
-	verifyOrderOnlyStringsCache(t, ctx, incInfo, barInfo)
+	verifyOrderOnlyStringsCache(t, ctx, phony, incInfo, barInfo)
 
 	// Verify dedup-d479e9a8133ff998 is written to the common ninja file.
 	expected := strings.Join([]string{"build", phony + ":", "phony", "test.lib"}, " ")
@@ -487,8 +487,7 @@ func TestOrderOnlyStringsRestoring(t *testing.T) {
 	orderOnlyStrings := []string{phony}
 	ctx := incrementalSetup(t)
 	incrementalSetupForRestore(ctx, orderOnlyStrings)
-	ctx.orderOnlyStringsCache = make(OrderOnlyStringsCache)
-	ctx.orderOnlyStringsCache[phony] = []string{"test.lib"}
+	seedOrderOnlyStrings(t, ctx, phony, stringList{"test.lib"})
 	_, errs := ctx.PrepareBuildActions(nil)
 	if len(errs) > 0 {
 		t.Errorf("unexpected errors calling generateModuleBuildActions:")
@@ -509,17 +508,13 @@ func TestOrderOnlyStringsRestoring(t *testing.T) {
 	ctx.keyValueStoreCache.flush()
 
 	incInfo := ctx.moduleGroupFromName("MyIncrementalModule", nil).modules.firstModule()
-	verifyOrderOnlyStringsCache(t, ctx, incInfo, barInfo)
+	verifyOrderOnlyStringsCache(t, ctx, phony, incInfo, barInfo)
 
 	verifyBuildDefsShouldContain(t, barInfo, phony)
 	// Verify dedup-d479e9a8133ff998 is written to the common ninja file.
 	expected := strings.Join([]string{"build", phony + ":", "phony", "test.lib"}, " ")
 	if strings.Count(buf.String(), expected) != 1 {
 		t.Errorf("only one phony target should be found: %s", buf.String())
-	}
-
-	if len(ctx.orderOnlyStringsCache) != 1 {
-		t.Errorf("Phony target should be cached: %s", buf.String())
 	}
 }
 
@@ -547,8 +542,7 @@ func TestOrderOnlyStringsValidWhenOnlyRestoredModuleUseIt(t *testing.T) {
 	}
 	ctx.keyValueStoreCache = cache
 	incrementalSetupForRestore(ctx, orderOnlyStrings)
-	ctx.orderOnlyStringsCache = make(OrderOnlyStringsCache)
-	ctx.orderOnlyStringsCache[phony] = []string{"test.lib"}
+	seedOrderOnlyStrings(t, ctx, phony, stringList{"test.lib"})
 	_, errs := ctx.PrepareBuildActions(nil)
 	if len(errs) > 0 {
 		t.Errorf("unexpected errors calling generateModuleBuildActions:")
@@ -569,17 +563,13 @@ func TestOrderOnlyStringsValidWhenOnlyRestoredModuleUseIt(t *testing.T) {
 	ctx.keyValueStoreCache.flush()
 
 	incInfo := ctx.moduleGroupFromName("MyIncrementalModule", nil).modules.firstModule()
-	verifyOrderOnlyStringsCache(t, ctx, incInfo, barInfo)
+	verifyOrderOnlyStringsCache(t, ctx, phony, incInfo, barInfo)
 
 	// Verify dedup-d479e9a8133ff998 is still written to the common ninja file even
 	// though MyBarModule no longer uses it.
 	expected := strings.Join([]string{"build", phony + ":", "phony", "test.lib"}, " ")
 	if strings.Count(buf.String(), expected) != 1 {
 		t.Errorf("only one phony target should be found: %s", buf.String())
-	}
-
-	if len(ctx.orderOnlyStringsCache) != 1 {
-		t.Errorf("Phony target should be cached: %s", buf.String())
 	}
 }
 
@@ -596,8 +586,6 @@ func TestCachedModuleRemoved(t *testing.T) {
 			}
 		`
 	ctx = bpSetup(t, bp)
-	ctx.orderOnlyStringsCache = make(OrderOnlyStringsCache)
-	ctx.orderOnlyStringsCache[phony] = []string{"test.lib"}
 	_, errs := ctx.PrepareBuildActions(nil)
 	if len(errs) > 0 {
 		t.Errorf("unexpected errors calling generateModuleBuildActions:")
@@ -630,8 +618,7 @@ func TestSharedOrderOnlyStringsRestoringNoDuplicates(t *testing.T) {
 	orderOnlyStrings := []string{phony}
 	ctx := incrementalSetup(t)
 	incrementalSetupForRestore(ctx, orderOnlyStrings)
-	ctx.orderOnlyStringsCache = make(OrderOnlyStringsCache)
-	ctx.orderOnlyStringsCache[phony] = []string{"test.lib"}
+	seedOrderOnlyStrings(t, ctx, phony, stringList{"test.lib"})
 
 	_, errs := ctx.PrepareBuildActions(nil)
 	if len(errs) > 0 {
@@ -653,7 +640,7 @@ func TestSharedOrderOnlyStringsRestoringNoDuplicates(t *testing.T) {
 
 	ctx.keyValueStoreCache.flush()
 
-	verifyOrderOnlyStringsCache(t, ctx, incInfo, barInfo)
+	verifyOrderOnlyStringsCache(t, ctx, phony, incInfo, barInfo)
 	verifyBuildDefsShouldContain(t, fooInfo, phony)
 	verifyBuildDefsShouldContain(t, barInfo, phony)
 
@@ -661,10 +648,6 @@ func TestSharedOrderOnlyStringsRestoringNoDuplicates(t *testing.T) {
 	expected := strings.Join([]string{"build", phony + ":", "phony", "test.lib"}, " ")
 	if strings.Count(buf.String(), expected) != 1 {
 		t.Errorf("only one phony target should be found: %s", buf.String())
-	}
-
-	if len(ctx.orderOnlyStringsCache) != 1 {
-		t.Errorf("Phony target should be cached: %s", buf.String())
 	}
 }
 
@@ -681,12 +664,23 @@ func verifyBuildDefsShouldContain(t *testing.T, module *moduleInfo, expected str
 	}
 }
 
-func verifyOrderOnlyStringsCache(t *testing.T, ctx *Context, incInfo, barInfo *moduleInfo) {
+// seedOrderOnlyStrings stores deps in the cache under the dedup phony, as an earlier analysis would
+// have.
+func seedOrderOnlyStrings(t *testing.T, ctx *Context, phony string, deps stringList) {
+	if err := ctx.keyValueStoreCache.writeOrderOnlyStrings(ctx.EncContext, phony, deps); err != nil {
+		t.Fatalf("could not store the order-only dependencies of %s: %s", phony, err)
+	}
+}
+
+func verifyOrderOnlyStringsCache(t *testing.T, ctx *Context, phony string, incInfo, barInfo *moduleInfo) {
 	// Verify that soong cache all the order only strings that are used by the
 	// incremental modules
-	ok, key := mapContainsValue(ctx.orderOnlyStringsCache, "test.lib")
-	if !ok {
-		t.Errorf("no order only strings used by incremetnal modules cached: %v", ctx.orderOnlyStringsCache)
+	deps, ok, err := ctx.keyValueStoreCache.readOrderOnlyStrings(ctx.EncContext, phony)
+	if err != nil {
+		t.Fatalf("read failed with an error: %s", err)
+	}
+	if !ok || !listContainsValue(deps, "test.lib") {
+		t.Errorf("order only strings used by incremental modules are not cached under %s: %v", phony, deps)
 	}
 
 	// Verify that the dedup-* order only strings used by MyIncrementalModule is
@@ -698,7 +692,7 @@ func verifyOrderOnlyStringsCache(t *testing.T, ctx *Context, incInfo, barInfo *m
 	if cache == nil {
 		t.Errorf("failed to find cached build actions for the incremental module")
 	}
-	if !listContainsValue(cache.OrderOnlyStrings, key) {
+	if !listContainsValue(cache.OrderOnlyStrings, phony) {
 		t.Errorf("no order only strings cached for MyIncrementalModule: %v", cache.OrderOnlyStrings)
 	}
 }
@@ -710,16 +704,6 @@ func listContainsValue[K comparable](l []K, target K) bool {
 		}
 	}
 	return false
-}
-
-func mapContainsValue[K comparable, V comparable](m map[K][]V, target V) (bool, K) {
-	for k, v := range m {
-		if listContainsValue(v, target) {
-			return true, k
-		}
-	}
-	var key K
-	return false, key
 }
 
 var singletonTestInfoProvider = NewSingletonProvider[IncrementalTestInfo]()
