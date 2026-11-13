@@ -11,6 +11,67 @@ import (
 	"unsafe"
 )
 
+// begin of config_values_read.go
+func init() {
+	ConfigValueReadGobRegId = gobtools.RegisterType(func() gobtools.CustomDec { return new(ConfigValueRead) })
+}
+
+func (r ConfigValueRead) Encode(ctx gobtools.EncContext, buf *bytes.Buffer) error {
+	var err error
+
+	if err = gobtools.EncodeString(buf, r.Key); err != nil {
+		return err
+	}
+
+	for val1 := 0; val1 < len(r.Hash); val1++ {
+		if err = gobtools.EncodeUint64(buf, r.Hash[val1]); err != nil {
+			return err
+		}
+	}
+	return err
+}
+
+func (r ConfigValueRead) CustomHash(hasher *proptools.Hasher) error {
+	hasher.WriteString(":blueprint.ConfigValueRead")
+	hasher.WriteInt(2)
+	hasher.WriteString(":.string")
+	hasher.WriteString(r.Key)
+	hasher.WriteString(":blueprint.proptools.Hash")
+	hasher.WriteString(":.[1]uint64")
+	hasher.WriteInt(len(r.Hash))
+	for val1 := 0; val1 < len(r.Hash); val1++ {
+		hasher.WriteString(":.uint64")
+		hasher.WriteUint64(uint64(r.Hash[val1]))
+	}
+	return nil
+}
+
+func (r *ConfigValueRead) Decode(ctx gobtools.EncContext, buf *bytes.Reader) error {
+	var err error
+
+	err = gobtools.DecodeString(buf, &r.Key)
+	if err != nil {
+		return err
+	}
+
+	for val4 := 0; val4 < len(r.Hash); val4++ {
+		err = gobtools.DecodeUint64(buf, &r.Hash[val4])
+		if err != nil {
+			return err
+		}
+	}
+
+	return err
+}
+
+var ConfigValueReadGobRegId int16
+
+func (r ConfigValueRead) GetTypeId() int16 {
+	return ConfigValueReadGobRegId
+}
+
+// end of config_values_read.go
+
 // begin of context.go
 func init() {
 	globResultCacheGobRegId = gobtools.RegisterType(func() gobtools.CustomDec { return new(globResultCache) })
@@ -466,12 +527,27 @@ func (r ModuleActionCachedData) Encode(ctx gobtools.EncContext, buf *bytes.Buffe
 			return err
 		}
 	}
+
+	if r.ConfigValuesRead == nil {
+		if err = gobtools.EncodeInt(buf, -1); err != nil {
+			return err
+		}
+	} else {
+		if err = gobtools.EncodeInt(buf, len(r.ConfigValuesRead)); err != nil {
+			return err
+		}
+		for val6 := 0; val6 < len(r.ConfigValuesRead); val6++ {
+			if err = r.ConfigValuesRead[val6].Encode(ctx, buf); err != nil {
+				return err
+			}
+		}
+	}
 	return err
 }
 
 func (r ModuleActionCachedData) CustomHash(hasher *proptools.Hasher) error {
 	hasher.WriteString(":blueprint.ModuleActionCachedData")
-	hasher.WriteInt(5)
+	hasher.WriteInt(6)
 	hasher.WriteString(":blueprint.proptools.Hash")
 	hasher.WriteString(":.[1]uint64")
 	hasher.WriteInt(len(r.InputHash))
@@ -505,6 +581,13 @@ func (r ModuleActionCachedData) CustomHash(hasher *proptools.Hasher) error {
 	for val5 := 0; val5 < len(r.RecordsHash); val5++ {
 		hasher.WriteString(":.uint64")
 		hasher.WriteUint64(uint64(r.RecordsHash[val5]))
+	}
+	hasher.WriteString(":.[]ConfigValueRead")
+	hasher.WriteInt(len(r.ConfigValuesRead))
+	for val6 := 0; val6 < len(r.ConfigValuesRead); val6++ {
+		if err := r.ConfigValuesRead[val6].CustomHash(hasher); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -569,6 +652,20 @@ func (r *ModuleActionCachedData) Decode(ctx gobtools.EncContext, buf *bytes.Read
 		}
 	}
 
+	var val22 int
+	err = gobtools.DecodeInt(buf, &val22)
+	if err != nil {
+		return err
+	}
+	if val22 != -1 {
+		r.ConfigValuesRead = make([]ConfigValueRead, val22)
+		for val23 := 0; val23 < int(val22); val23++ {
+			if err = r.ConfigValuesRead[val23].Decode(ctx, buf); err != nil {
+				return err
+			}
+		}
+	}
+
 	return err
 }
 
@@ -630,12 +727,27 @@ func (r SingletonActionCachedData) Encode(ctx gobtools.EncContext, buf *bytes.Bu
 			}
 		}
 	}
+
+	if r.ConfigValuesRead == nil {
+		if err = gobtools.EncodeInt(buf, -1); err != nil {
+			return err
+		}
+	} else {
+		if err = gobtools.EncodeInt(buf, len(r.ConfigValuesRead)); err != nil {
+			return err
+		}
+		for val6 := 0; val6 < len(r.ConfigValuesRead); val6++ {
+			if err = r.ConfigValuesRead[val6].Encode(ctx, buf); err != nil {
+				return err
+			}
+		}
+	}
 	return err
 }
 
 func (r SingletonActionCachedData) CustomHash(hasher *proptools.Hasher) error {
 	hasher.WriteString(":blueprint.SingletonActionCachedData")
-	hasher.WriteInt(3)
+	hasher.WriteInt(4)
 	hasher.WriteString(":.[]ProviderHash")
 	hasher.WriteInt(len(r.ProviderHashes))
 	for val1 := 0; val1 < len(r.ProviderHashes); val1++ {
@@ -665,6 +777,13 @@ func (r SingletonActionCachedData) CustomHash(hasher *proptools.Hasher) error {
 	hasher.WriteInt(len(r.GlobCache))
 	for val6 := 0; val6 < len(r.GlobCache); val6++ {
 		if err := r.GlobCache[val6].CustomHash(hasher); err != nil {
+			return err
+		}
+	}
+	hasher.WriteString(":.[]ConfigValueRead")
+	hasher.WriteInt(len(r.ConfigValuesRead))
+	for val7 := 0; val7 < len(r.ConfigValuesRead); val7++ {
+		if err := r.ConfigValuesRead[val7].CustomHash(hasher); err != nil {
 			return err
 		}
 	}
@@ -721,6 +840,20 @@ func (r *SingletonActionCachedData) Decode(ctx gobtools.EncContext, buf *bytes.R
 		r.GlobCache = make([]globResultCache, val15)
 		for val16 := 0; val16 < int(val15); val16++ {
 			if err = r.GlobCache[val16].Decode(ctx, buf); err != nil {
+				return err
+			}
+		}
+	}
+
+	var val19 int
+	err = gobtools.DecodeInt(buf, &val19)
+	if err != nil {
+		return err
+	}
+	if val19 != -1 {
+		r.ConfigValuesRead = make([]ConfigValueRead, val19)
+		for val20 := 0; val20 < int(val19); val20++ {
+			if err = r.ConfigValuesRead[val20].Decode(ctx, buf); err != nil {
 				return err
 			}
 		}

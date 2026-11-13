@@ -94,7 +94,8 @@ type ModuleActionCachedData struct {
 	OrderOnlyStrings []string
 	GlobCache        []globResultCache
 	// RecordsHash is the hash of the records that the module wrote, or zero if it wrote none.
-	RecordsHash proptools.Hash
+	RecordsHash      proptools.Hash
+	ConfigValuesRead []ConfigValueRead
 }
 
 // @auto-generate: gob
@@ -102,6 +103,7 @@ type SingletonActionCachedData struct {
 	ProviderHashes           []ProviderHash
 	DependencyProviderHashes map[int]proptools.Hash
 	GlobCache                []globResultCache
+	ConfigValuesRead         []ConfigValueRead
 }
 
 type KeyValueStoreCache struct {

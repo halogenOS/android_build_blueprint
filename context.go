@@ -757,6 +757,9 @@ type moduleIncrementalInfo struct {
 	// recordsHash is the hash of the records that this module wrote
 	// into the cache, or zero if it wrote none.
 	recordsHash proptools.Hash
+	// configValuesRead contains the configuration values that this module read, for the cache to
+	// restore it only while they are unchanged.
+	configValuesRead []ConfigValueRead
 }
 
 type commonIncrementalInfo struct {
@@ -837,6 +840,7 @@ func (m *moduleInfo) clone() *moduleInfo {
 			providersHash:           m.providersHash,
 			transitiveProvidersHash: m.transitiveProvidersHash,
 			recordsHash:             m.recordsHash,
+			configValuesRead:        m.configValuesRead,
 		},
 
 		createdOnDemand:                m.createdOnDemand,
@@ -4136,7 +4140,7 @@ func (c *Context) generateModuleBuildActions(config interface{},
 						}
 					}
 				}()
-				if !module.restoreModuleBuildActions(c) || c.incrementalProviderTest {
+				if !module.restoreModuleBuildActions(c, config) || c.incrementalProviderTest {
 					if !c.SkipCloneModulesAfterMutators {
 						// Replaces every build logic module with a clone of itself.  Prevents introducing problems where
 						// a mutator sets a non-property member variable on a module, which works until a later mutator
@@ -4180,6 +4184,7 @@ func (c *Context) generateModuleBuildActions(config interface{},
 				}
 				if !module.incrementalRestored {
 					c.keyValueStoreCache.cacheProvidersInBackground(c.EncContext, module)
+					module.configValuesRead = configValuesReadBy(module.logicModule)
 				}
 				for _, def := range mctx.actionDefs.buildDefs {
 					if def.OrderOnlyStrings.Len() > 0 {
@@ -4286,7 +4291,7 @@ func (c *Context) generateOneSingletonBuildActions(config interface{},
 			}
 		}()
 
-		c.restoreSingleton(info)
+		c.restoreSingleton(info, config)
 		if !info.incrementalRestored || c.incrementalProviderTest {
 			info.singleton.GenerateBuildActions(sctx)
 		}
@@ -4341,6 +4346,7 @@ func (c *Context) generateOneSingletonBuildActions(config interface{},
 					ProviderHashes:           providerHashes,
 					DependencyProviderHashes: cache,
 					GlobCache:                info.globCache,
+					ConfigValuesRead:         configValuesReadBy(info.singleton),
 				}); err != nil {
 				panic(err)
 			}
@@ -4363,7 +4369,7 @@ func (c *Context) generateOneSingletonBuildActions(config interface{},
 	return deps, errs
 }
 
-func (c *Context) restoreSingleton(info *singletonInfo) {
+func (c *Context) restoreSingleton(info *singletonInfo, config any) {
 	if !info.incrementalSupported {
 		return
 	}
@@ -4372,8 +4378,8 @@ func (c *Context) restoreSingleton(info *singletonInfo) {
 		Id: info.name,
 	}
 
-	// We can pursue a incremental analysis because there is no soong coding change, no
-	// product config and env variable changes.
+	// We can pursue a incremental analysis because there is no soong coding change and no change
+	// of the build mode.
 	if !c.GetIncrementalAnalysis() {
 		return
 	}
@@ -4414,6 +4420,11 @@ func (c *Context) restoreSingleton(info *singletonInfo) {
 			// Don't restore, a glob result has changed.
 			return
 		}
+	}
+
+	if !configValuesUnchanged(config, data.ConfigValuesRead) {
+		// Don't restore, a configuration value read by the singleton has changed.
+		return
 	}
 
 	info.incrementalRestored = true

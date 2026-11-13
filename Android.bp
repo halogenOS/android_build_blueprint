@@ -53,6 +53,7 @@ bootstrap_go_package {
     srcs: [
         "background_tasks.go",
         "blueprint_enc.go",
+        "config_values_read.go",
         "context.go",
         "incremental.go",
         "incremental_module.go",

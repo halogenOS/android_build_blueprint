@@ -51,7 +51,7 @@ type moduleUsesIncrementalWalkDeps interface {
 
 // restoreModuleBuildActions restores a module from the cache if its inputs
 // have not changed.  It returns true if the module was restored.
-func (m *moduleInfo) restoreModuleBuildActions(ctx *Context) bool {
+func (m *moduleInfo) restoreModuleBuildActions(ctx *Context, config any) bool {
 	if !ctx.GetIncrementalEnabled() {
 		// Don't restore, incremental analysis is not enabled.
 		return false
@@ -107,6 +107,10 @@ func (m *moduleInfo) restoreModuleBuildActions(ctx *Context) bool {
 	}
 	if data == nil || m.buildActionInputHash != data.InputHash {
 		// Don't restore, no cache entry or the input hash doesn't match.
+		return false
+	}
+	if !configValuesUnchanged(config, data.ConfigValuesRead) {
+		// Don't restore, a configuration value read by the module has changed.
 		return false
 	}
 	for _, glob := range data.GlobCache {
@@ -262,6 +266,7 @@ func (m *moduleInfo) cacheModuleBuildActions(ctx gobtools.EncContext, buildActio
 		OrderOnlyStrings: m.orderOnlyStrings,
 		GlobCache:        m.globCache,
 		RecordsHash:      m.recordsHash,
+		ConfigValuesRead: m.configValuesRead,
 	}
 
 	err := buildActionsCache.writeModuleBuildAction(ctx, m.buildActionCacheKey, &buildActionData)
