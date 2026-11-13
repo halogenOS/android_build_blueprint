@@ -2096,9 +2096,19 @@ func getLocalStringListFromScope(scope *parser.Scope, v string) ([]string, scann
 	}
 }
 
+// ModuleWithClonedState is a Module that keeps state outside its properties structs which every
+// clone of it starts with, such as a new variant made by a mutator.
+type ModuleWithClonedState interface {
+	Module
+
+	// CopyStateToClone copies the state kept outside the properties structs into clone, a module
+	// made by the same factory whose properties already hold a copy of the properties.
+	CopyStateToClone(clone Module)
+}
+
 // Clones a build logic module by calling the factory method for its module type, and then cloning
 // property values.  Any values stored in the module object that are not stored in properties
-// structs will be lost.
+// structs will be lost, unless the module copies them as a ModuleWithClonedState.
 func (c *Context) cloneLogicModule(origModule *moduleInfo) (Module, []interface{}) {
 	newLogicModule, newProperties := origModule.factory()
 
@@ -2111,6 +2121,10 @@ func (c *Context) cloneLogicModule(origModule *moduleInfo) (Module, []interface{
 		src := reflect.ValueOf(origModule.properties[i])
 
 		proptools.CopyProperties(dst, src)
+	}
+
+	if withClonedState, ok := origModule.logicModule.(ModuleWithClonedState); ok {
+		withClonedState.CopyStateToClone(newLogicModule)
 	}
 
 	return newLogicModule, newProperties
