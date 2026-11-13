@@ -22,8 +22,9 @@ type ConfigValueRead struct {
 // ConfigValueReader is a module or singleton that reports the configuration values it read. The
 // cache restores it only while the configuration hashes each of them as it was read.
 type ConfigValueReader interface {
-	// ConfigValuesRead returns the configuration values read so far, sorted by key.
-	ConfigValuesRead() []ConfigValueRead
+	// ConfigValuesRead returns the configuration values read so far, sorted by key, or an error
+	// where it could not hash one of them.
+	ConfigValuesRead() ([]ConfigValueRead, error)
 }
 
 // ConfigValueHasher is a configuration that hashes the current value of a key reported through
@@ -32,13 +33,18 @@ type ConfigValueHasher interface {
 	ConfigValueHash(key string) (proptools.Hash, error)
 }
 
-// configValuesReadBy returns the configuration values that reader read, or none where it does not
-// report them.
-func configValuesReadBy(reader any) []ConfigValueRead {
-	if reader, ok := reader.(ConfigValueReader); ok {
-		return reader.ConfigValuesRead()
+// configValuesReadBy returns the configuration values that moduleOrSingleton, named name, read, or
+// none where it does not report them.
+func configValuesReadBy(name string, moduleOrSingleton any) []ConfigValueRead {
+	reader, ok := moduleOrSingleton.(ConfigValueReader)
+	if !ok {
+		return nil
 	}
-	return nil
+	reads, err := reader.ConfigValuesRead()
+	if err != nil {
+		panic(newPanicErrorf(err, "failed to read the configuration values read by %s", name))
+	}
+	return reads
 }
 
 // configValuesUnchanged returns whether config still hashes every value of reads as it was read.

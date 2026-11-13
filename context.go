@@ -4184,7 +4184,7 @@ func (c *Context) generateModuleBuildActions(config interface{},
 				}
 				if !module.incrementalRestored {
 					c.keyValueStoreCache.cacheProvidersInBackground(c.EncContext, module)
-					module.configValuesRead = configValuesReadBy(module.logicModule)
+					module.configValuesRead = configValuesReadBy(module.String(), module.logicModule)
 				}
 				for _, def := range mctx.actionDefs.buildDefs {
 					if def.OrderOnlyStrings.Len() > 0 {
@@ -4346,7 +4346,7 @@ func (c *Context) generateOneSingletonBuildActions(config interface{},
 					ProviderHashes:           providerHashes,
 					DependencyProviderHashes: cache,
 					GlobCache:                info.globCache,
-					ConfigValuesRead:         configValuesReadBy(info.singleton),
+					ConfigValuesRead:         configValuesReadBy(info.name, info.singleton),
 				}); err != nil {
 				panic(err)
 			}
