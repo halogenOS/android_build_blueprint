@@ -120,6 +120,7 @@ type PrimaryBuilderInvocation struct {
 	Implicits       []string
 	OrderOnlyInputs []string
 	Outputs         []string
+	ImplicitOutputs []string
 	Args            []string
 	Console         bool
 	Description     string

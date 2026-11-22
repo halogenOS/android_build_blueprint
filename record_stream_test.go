@@ -143,8 +143,8 @@ func TestRecordStreamWritesLinesOfModules(t *testing.T) {
 	if want := "header\na\nb1\nb2\n"; got != want {
 		t.Errorf("want %q, got %q", want, got)
 	}
-	if !slices.Contains(deps, testRecordStreamPath) {
-		t.Errorf("want the file of the record stream in the dependencies, got %q", deps)
+	if slices.Contains(deps, testRecordStreamPath) {
+		t.Errorf("want the file that contains the record stream, which the analysis wrote, outside the dependencies, got %q", deps)
 	}
 	checkNoTempFile(t, fs)
 }

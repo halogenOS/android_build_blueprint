@@ -10,10 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 
@@ -49,8 +47,7 @@ type recordStream struct {
 // analysis are contained in the file.
 //
 // The file is replaced only when its set of lines changed, so the modification time of the file
-// does not change when an analysis writes the same lines in another order. PrepareBuildActions
-// returns path among its dependencies, so a deleted file makes the primary builder run again.
+// does not change when an analysis writes the same lines in another order.
 func (c *Context) RegisterRecordStream(path, header string) {
 	path = filepath.Clean(path)
 	if _, present := c.recordStreams[path]; present {
@@ -65,11 +62,6 @@ func (c *Context) RegisterRecordStream(path, header string) {
 // registeredRecordStream returns the record stream registered with path, or nil if there is none.
 func (c *Context) registeredRecordStream(path string) *recordStream {
 	return c.recordStreams[filepath.Clean(path)]
-}
-
-// recordStreamPaths returns the paths of the registered record streams in sorted order.
-func (c *Context) recordStreamPaths() []string {
-	return slices.Sorted(maps.Keys(c.recordStreams))
 }
 
 // openRecordStreams opens the temporary file of every registered record stream.

@@ -3523,7 +3523,6 @@ func (c *Context) PrepareBuildActions(config interface{}) (deps []string, errs [
 			errs = []error{err}
 			return
 		}
-		deps = append(deps, c.recordStreamPaths()...)
 
 		pprof.Do(c.Context, pprof.Labels("blueprint", "GC"), func(ctx context.Context) {
 			runtime.GC()

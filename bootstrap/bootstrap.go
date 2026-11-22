@@ -876,11 +876,12 @@ func (s *singleton) GenerateBuildActions(ctx blueprint.SingletonContext) {
 
 		// Build the main build.ninja
 		ctx.Build(pctx, blueprint.BuildParams{
-			Rule:      generateBuildNinja,
-			Outputs:   i.Outputs,
-			Inputs:    i.Inputs,
-			Implicits: i.Implicits,
-			OrderOnly: i.OrderOnlyInputs,
+			Rule:            generateBuildNinja,
+			Outputs:         i.Outputs,
+			ImplicitOutputs: i.ImplicitOutputs,
+			Inputs:          i.Inputs,
+			Implicits:       i.Implicits,
+			OrderOnly:       i.OrderOnlyInputs,
 			Args: map[string]string{
 				"builder": primaryBuilderFile,
 				"env":     envAssignments,
