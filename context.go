@@ -431,6 +431,10 @@ type moduleGroup struct {
 	// created by Split.
 	supportedVariantsOnDemand map[string]TransitionInfos
 
+	// Variations supported by this module group that are created only when a dependency
+	// requests one of them, by mutator name.
+	variantsOnlyOnDemand map[string]TransitionInfos
+
 	// Map of requested variation map to on-demand variants.
 	// Set to empty at the end of mutator.
 	cachedVariantsOnDemand map[string]*moduleInfo
@@ -482,6 +486,34 @@ func (group *moduleGroup) searchOnDemandVariant(onDemandVariants variationMap, f
 
 	if len(transitionMutators) > 0 && atMutatorIndex < transitionMutators[0].mutatorIndex {
 		return true
+	}
+	return false
+}
+
+// registerVariantsOnlyOnDemand registers the variations of a mutator that are created only on
+// demand, but does not create them.
+func (group *moduleGroup) registerVariantsOnlyOnDemand(mutatorName string, infos TransitionInfos) {
+	if len(infos) == 0 {
+		return
+	}
+	group.variantOnDemandLock.Lock()
+	defer group.variantOnDemandLock.Unlock()
+	if group.variantsOnlyOnDemand == nil {
+		group.variantsOnlyOnDemand = map[string]TransitionInfos{}
+	}
+	if _, exists := group.variantsOnlyOnDemand[mutatorName]; !exists {
+		group.variantsOnlyOnDemand[mutatorName] = infos
+	}
+}
+
+// requestsVariationOnlyOnDemand reports whether the requested variant names, for some mutator, a
+// variation that the group creates only on demand.
+func (group *moduleGroup) requestsVariationOnlyOnDemand(requested variationMap) bool {
+	for mutator, infos := range group.variantsOnlyOnDemand {
+		variation, ok := requested.variations[mutator]
+		if ok && slices.ContainsFunc(infos, func(info TransitionInfo) bool { return info.Variation() == variation }) {
+			return true
+		}
 	}
 	return false
 }
@@ -2660,9 +2692,12 @@ func (c *Context) findVariant(config any, module *moduleInfo, depTag DependencyT
 		}
 	}
 
+	// A variation that exists only on demand is created for every request of it. A reverse
+	// dependency comes from an existing variant, which AddReverseDependency cannot create on demand.
 	if foundDep == nil &&
-		!c.allowMissingDependencies && // TODO (b/448182009): Skip checking for possible on-demand variant if allowMissingDependencies is set.
-		possibleDeps.searchOnDemandVariant(newVariantBeforeTransitions, far, mutatorIndex, c.transitionMutators) {
+		((!reverse && possibleDeps.requestsVariationOnlyOnDemand(newVariantBeforeTransitions)) ||
+			(!c.allowMissingDependencies && // TODO (b/448182009): Skip checking for possible on-demand variant if allowMissingDependencies is set.
+				possibleDeps.searchOnDemandVariant(newVariantBeforeTransitions, far, mutatorIndex, c.transitionMutators))) {
 		if variantOnDemand, errs := c.loadOrCreateVariantOnDemand(config, module, depTag, possibleDeps, newVariantBeforeTransitions, requestedVariations, far, moduleOutgoingTransitionInfos); variantOnDemand != nil {
 			foundDep = c.createVariantOnDemand(possibleDeps, variantOnDemand.requestedOnDemandVariant.clone())
 			foundDep.finishedMutator = mutatorIndex

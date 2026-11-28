@@ -119,6 +119,18 @@ type TransitionMutator interface {
 	TransitionInfoFromVariation(string) TransitionInfo
 }
 
+// OnDemandOnlyTransitionMutator is a TransitionMutator with supported variations that are created
+// only when a dependency requests one of them, also when all other variants are created up front.
+type OnDemandOnlyTransitionMutator interface {
+	TransitionMutator
+
+	// SplitOnlyOnDemand returns the set of supported variations that are never created when the
+	// transition runs, not even when SetSplitAllVariants frontloads the creation of the variations
+	// of SplitOnDemand. Like those, they are created adhoc when a subsequent mutator requests one
+	// via AddDependency*.
+	SplitOnlyOnDemand(ctx BaseModuleContext) []TransitionInfo
+}
+
 type IncomingTransitionContext interface {
 	// Module returns the target of the dependency edge for which the transition
 	// is being computed
@@ -261,7 +273,7 @@ func (t *transitionMutatorImpl) propagateMutator(mctx BaseModuleContext) {
 		panic(fmt.Errorf("transition mutator %s returned no splits for module %s", t.name, mctx.ModuleName()))
 	}
 	if module.createdOnDemand {
-		allSplits := append(mutatorSplits, t.mutator.SplitOnDemand(mctx)...)
+		allSplits := slices.Concat(mutatorSplits, t.mutator.SplitOnDemand(mctx), t.splitOnlyOnDemand(mctx))
 		module.createdOnDemandSupportedSplits = append(module.createdOnDemandSupportedSplits, allSplits...)
 		return
 	}
@@ -308,6 +320,16 @@ func (t *transitionMutatorImpl) propagateMutator(mctx BaseModuleContext) {
 	if !mctx.base().context.GetSplitAllVariants() {
 		module.group.registerSupportedVariants(t.name, t.mutator.SplitOnDemand(mctx))
 	}
+	module.group.registerVariantsOnlyOnDemand(t.name, t.splitOnlyOnDemand(mctx))
+}
+
+// splitOnlyOnDemand returns the variations of an OnDemandOnlyTransitionMutator that are never
+// created up front, and nothing for any other mutator.
+func (t *transitionMutatorImpl) splitOnlyOnDemand(ctx BaseModuleContext) []TransitionInfo {
+	if m, ok := t.mutator.(OnDemandOnlyTransitionMutator); ok {
+		return m.SplitOnlyOnDemand(ctx)
+	}
+	return nil
 }
 
 var (
