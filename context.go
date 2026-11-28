@@ -3778,6 +3778,13 @@ func (c *Context) runMutator(config interface{}, mutatorGroup []*mutatorInfo,
 		}
 
 		module.startedMutator = mutatorGroup[0].index
+		if module.startedMutator == c.mutatorIndexAfterLastCreateModule {
+			// Store core module info before the first mutator after the final CreateModule
+			// mutator, which rerunMutatorsOnVariantOnDemand runs first on a variant created on
+			// demand. This ensures that storeCoreModuleInfo is called on modules created using
+			// CreateModule, and also when that mutator is coalesced with the following ones.
+			mctx.storeCoreModuleInfo()
+		}
 
 		func() {
 			defer func() {
@@ -3812,13 +3819,6 @@ func (c *Context) runMutator(config interface{}, mutatorGroup []*mutatorInfo,
 				}
 			}
 		}
-		if module.startedMutator == c.mutatorIndexAfterLastCreateModule {
-			// Store core module info after the final CreateModule mutator.
-			// This ensures that storeCoreModuleInfo is called on modules
-			// created using CreateModule.
-			mctx.storeCoreModuleInfo()
-		}
-
 		mutatorContextPool.Put(mctx)
 		mctx = nil
 
